@@ -23,6 +23,7 @@ class User(Base):
     first_name: Mapped[Optional[str]] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     total_generated: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    settings: Mapped[Optional[str]] = mapped_column(Text)  # JSON: последние выбранные настройки (язык, стиль, голос…)
 
 
 class Task(Base):

@@ -55,6 +55,7 @@ async def init_db() -> None:
         # create_all не меняет уже существующие таблицы — добавляем новые колонки вручную
         await conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS script_text TEXT"))
         await conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS options TEXT"))
+        await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS settings TEXT"))
 
 
 def _now() -> datetime:
@@ -69,6 +70,27 @@ async def upsert_user(tg_user) -> None:
             s.add(User(telegram_id=tg_user.id, username=tg_user.username, first_name=tg_user.first_name))
         else:
             user.username, user.first_name = tg_user.username, tg_user.first_name
+
+
+async def get_settings(user_id: int) -> dict:
+    """Последние настройки пользователя (для кнопки «Как в прошлый раз»)."""
+    import json
+
+    async with Session() as s:
+        raw = (await s.execute(select(User.settings).where(User.telegram_id == user_id))).scalar_one_or_none()
+    try:
+        return json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+
+
+async def save_settings(user_id: int, settings: dict) -> None:
+    import json
+
+    async with Session() as s, s.begin():
+        await s.execute(
+            update(User).where(User.telegram_id == user_id).values(settings=json.dumps(settings, ensure_ascii=False))
+        )
 
 
 async def bump_total_generated(user_id: int) -> None:

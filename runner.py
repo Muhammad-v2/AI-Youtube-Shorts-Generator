@@ -39,6 +39,8 @@ _REAL_STDOUT = sys.stdout
 LANG_NAMES = {
     "en": "ENGLISH", "pt-BR": "PORTUGUESE (Brasil)", "ru": "RUSSIAN", "de": "GERMAN",
     "es": "SPANISH", "fr": "FRENCH", "tr": "TURKISH", "uk": "UKRAINIAN",
+    "it": "ITALIAN", "pl": "POLISH", "ar": "ARABIC", "hi": "HINDI",
+    "ja": "JAPANESE", "ko": "KOREAN", "zh": "CHINESE (Simplified)", "nl": "DUTCH",
 }
 # (женский, мужской) голос edge-tts для каждого языка
 LANG_VOICES = {
@@ -50,6 +52,14 @@ LANG_VOICES = {
     "fr": ("fr-FR-DeniseNeural", "fr-FR-HenriNeural"),
     "tr": ("tr-TR-EmelNeural", "tr-TR-AhmetNeural"),
     "uk": ("uk-UA-PolinaNeural", "uk-UA-OstapNeural"),
+    "it": ("it-IT-ElsaNeural", "it-IT-DiegoNeural"),
+    "pl": ("pl-PL-ZofiaNeural", "pl-PL-MarekNeural"),
+    "ar": ("ar-SA-ZariyahNeural", "ar-SA-HamedNeural"),
+    "hi": ("hi-IN-SwaraNeural", "hi-IN-MadhurNeural"),
+    "ja": ("ja-JP-NanamiNeural", "ja-JP-KeitaNeural"),
+    "ko": ("ko-KR-SunHiNeural", "ko-KR-InJoonNeural"),
+    "zh": ("zh-CN-XiaoxiaoNeural", "zh-CN-YunxiNeural"),
+    "nl": ("nl-NL-ColetteNeural", "nl-NL-MaartenNeural"),
 }
 MALE = {"муж", "мужской", "male", "m", "man"}
 FEMALE = {"жен", "женский", "female", "f", "woman"}
@@ -131,22 +141,60 @@ def detect_lang(text: str, default: str) -> str:
     return default
 
 
-def ensure_lang_support() -> None:
-    """Оригинальный brain.py выбирает только между pt-BR и английским. Подменяем одну строку в
-    generate_script на лету (файл репозитория не трогаем)."""
+def ensure_prompt_patches() -> None:
+    """Оригинальный brain.py: язык только pt-BR/English и жёстко «8-9 сцен». Подменяем две строки в
+    generate_script на лету (файл репозитория не трогаем): язык из LANG_NAMES и число сцен/длину."""
     from modules import brain as brain_mod
 
     src = inspect.getsource(brain_mod.ContentBrain.generate_script)
-    if "LANG_NAMES" in src or "RUSSIAN" in src:
-        return  # уже пропатчено (например, optional/brain.py)
-    old = '"Strictly in PORTUGUESE (Brasil)" if lang == "pt-BR" else "Strictly in ENGLISH"'
-    if old not in src:
-        raise RuntimeError("Не удалось включить доп. языки: строка lang_instruction в brain.py изменилась")
-    patched = textwrap.dedent(src).replace(old, '"Strictly in " + LANG_NAMES.get(lang, "ENGLISH")')
-    brain_mod.LANG_NAMES = LANG_NAMES
+    if "SCENES_TXT" in src:
+        return  # уже пропатчено
+    old_lang = '"Strictly in PORTUGUESE (Brasil)" if lang == "pt-BR" else "Strictly in ENGLISH"'
+    old_struct = "- **Structure:** 8-9 Scenes total."
+    if old_lang not in src or old_struct not in src:
+        raise RuntimeError("Не удалось включить доп. языки/длину: промпт в brain.py изменился")
+    patched = (
+        textwrap.dedent(src)
+        .replace(old_lang, '"Strictly in " + LANG_NAMES.get(lang, "ENGLISH")')
+        .replace(old_struct, "- **Structure:** {SCENES_TXT} Scenes total.{LENGTH_NOTE}")
+    )
+    brain_mod.LANG_NAMES, brain_mod.SCENES_TXT, brain_mod.LENGTH_NOTE = LANG_NAMES, "8-9", ""
     ns: dict = {}
     exec(compile(patched, "<patched generate_script>", "exec"), brain_mod.__dict__, ns)
     brain_mod.ContentBrain.generate_script = ns["generate_script"]
+
+
+def apply_length(brain_mod, seconds, lang: str) -> None:
+    """Задаёт Gemini число сцен и объём текста под желаемую длину (сцена ≈ 5.5 с озвучки)."""
+    if not seconds:
+        brain_mod.SCENES_TXT, brain_mod.LENGTH_NOTE = "8-9", ""
+        return
+    sec = max(15, min(int(seconds), 180))
+    scenes = max(3, round(sec / 5.5))
+    brain_mod.SCENES_TXT = f"{max(3, scenes - 1)}-{scenes + 1}"
+    note = f" The voiceover must last about {sec} seconds when read aloud"
+    if lang not in ("ja", "zh", "ko"):
+        wps = 2.0 if lang in ("ru", "uk", "pl", "tr", "de", "nl", "hi", "ar") else 2.4
+        note += f" (about {int(sec * wps)} words in total)"
+    brain_mod.LENGTH_NOTE = note + "; keep every scene to 1-2 short sentences."
+
+
+def shrink_to_limit(path: str, limit_mb: float = 46.0) -> bool:
+    """Telegram принимает от бота файлы до 50 МБ. Если видео больше — пережимаем под лимит."""
+    limit = int(limit_mb * 1048576)
+    if os.path.getsize(path) <= limit:
+        return False
+    dur = _video_duration(path)
+    vkbps = max(int(limit * 8 / dur / 1000 * 0.92) - 128, 400)
+    tmp = path + ".small.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", path, "-c:v", "libx264", "-preset", "veryfast", "-b:v", f"{vkbps}k",
+         "-maxrate", f"{vkbps}k", "-bufsize", f"{2 * vkbps}k", "-pix_fmt", "yuv420p",
+         "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart", tmp],
+        check=True, capture_output=True, timeout=1200,
+    )
+    os.replace(tmp, path)
+    return True
 
 
 # ---------------------------------------------------------------- свой сценарий
@@ -275,14 +323,19 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
         script = await asyncio.to_thread(build_custom_script, brain_mod, texts, style)
         stage("script", f"Свой сценарий принят ({len(script)} сцен)", 20)
     else:
-        ensure_lang_support()
+        ensure_prompt_patches()
+        apply_length(brain_mod, opts.get("length"), lang)
         if not topic:
             topic = await asyncio.to_thread(brain.get_trending_topic)
             stage("topic", f"Тема выбрана: {topic}", 8)
         prompt_topic = topic
+        desc = (opts.get("desc") or "").strip()
+        if desc:  # сюжет от автора: Gemini разворачивает его в сценарий
+            prompt_topic += (f"\n\nAUTHOR'S BRIEF — what must happen in the video (use it as the story outline, "
+                             f"keep every fact and idea from it): {desc}")
         if style:  # стиль автора добавляем к теме — brain подставляет её в промпт Gemini
-            prompt_topic = (f"{topic}\n\nAUTHOR'S STYLE REQUIREMENTS (follow strictly for tone, wording AND the "
-                            f"visual search terms): {style}")
+            prompt_topic += (f"\n\nAUTHOR'S STYLE REQUIREMENTS (follow strictly for tone, wording AND the "
+                             f"visual search terms): {style}")
         script = await asyncio.to_thread(lambda: brain.generate_script(prompt_topic, lang=lang))
         if not script:
             raise RuntimeError("Gemini не вернул пригодный сценарий (проверь GEMINI_API_KEY и квоты)")
@@ -337,6 +390,9 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
         except Exception as e:  # субтитры не должны губить готовое видео
             print(f"⚠️ Субтитры пропущены: {type(e).__name__}: {e}")
             stage("subs", "Субтитры не удалось добавить — отправляю без них", 93)
+
+    if await asyncio.to_thread(shrink_to_limit, final):
+        stage("shrink", "Видео пережато под лимит Telegram (50 МБ)", 95)
 
     # --- 6. Метаданные (Gemini; при сбое brain сам вернёт запасной вариант) ---
     meta = await asyncio.to_thread(brain.generate_metadata, topic, script)

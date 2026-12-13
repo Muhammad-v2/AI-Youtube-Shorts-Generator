@@ -18,7 +18,7 @@ from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
-from aiogram.types import FSInputFile
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup
 
 import config
 import db
@@ -96,6 +96,11 @@ class LogBuffer:
             await db.append_log(self.task_id, text)
         except Exception:
             log.exception("append_log")
+
+
+def repeat_markup(task_id) -> InlineKeyboardMarkup:
+    """Кнопка под результатом: запустить такую же задачу ещё раз (обрабатывает bot.py)."""
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔁 Ещё раз", callback_data=f"rr:{str(task_id)[:8]}")]])
 
 
 def _kill(proc: asyncio.subprocess.Process) -> None:
@@ -204,7 +209,7 @@ async def _fail(bot: Bot, task, live: LiveLog, msg: str, trace: str) -> None:
     text = f"❌ <b>Задача</b> <code>{str(task.id)[:8]}</code> <b>упала</b>\n{html.escape(msg[:300])}"
     if trace:
         text += f"\n\n<pre>{html.escape(trace[:1000])}</pre>"  # первые 1000 символов трейсбека
-    await bot.send_message(task.chat_id, text)
+    await bot.send_message(task.chat_id, text, reply_markup=repeat_markup(task.id))
 
 
 async def _deliver(bot: Bot, task, live: LiveLog, res: dict) -> None:
@@ -232,6 +237,7 @@ async def _deliver(bot: Bot, task, live: LiveLog, res: dict) -> None:
             caption=caption,
             thumbnail=FSInputFile(preview) if preview and os.path.exists(preview) else None,
             supports_streaming=True,
+            reply_markup=repeat_markup(task.id),
         )
         file_id = msg.video.file_id if msg.video else None
     elif url:

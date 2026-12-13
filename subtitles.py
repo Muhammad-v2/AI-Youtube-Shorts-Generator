@@ -35,7 +35,10 @@ def _ts(sec: float) -> str:
 
 def _chunks(text: str, max_chars: int = 20, max_words: int = 4) -> list[str]:
     """Режем текст на короткие подписи по 2–4 слова."""
-    words = text.replace("\n", " ").split()
+    text = text.replace("\n", " ").strip()
+    if len(text) > 12 and text.count(" ") < len(text) / 15:  # китайский/японский — слов через пробел нет
+        return [text[i:i + 12] for i in range(0, len(text), 12)]
+    words = text.split()
     out, cur = [], []
     for w in words:
         cur.append(w)
