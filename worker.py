@@ -36,7 +36,7 @@ class LiveLog:
 
     def __init__(self, bot: Bot, chat_id: int, short_id: str, topic: str):
         self.bot, self.chat_id = bot, chat_id
-        self.header = f"🎬 <b>Задача</b> <code>{short_id}</code>\n<i>{html.escape(topic or 'тема выбирается AI')}</i>"
+        self.header = f"🎬 <b>Задача</b> <code>{short_id}</code>\n<i>{html.escape((topic or 'тема выбирается AI')[:120])}</i>"
         self.lines: list[str] = []
         self.pct = 0
         self.msg_id: int | None = None
@@ -117,9 +117,20 @@ async def process_task(bot: Bot, task) -> None:
     state = {"result": None, "error": None, "cancelled": False, "timeout": False, "stderr_tail": []}
     config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
+    # Параметры задачи (тема, свой сценарий, стиль/язык/голос/субтитры) передаём файлом
+    job_file = config.OUTPUT_DIR / f"{tid}.job.json"
+    try:
+        options = json.loads(task.options) if task.options else {}
+    except json.JSONDecodeError:
+        options = {}
+    job_file.write_text(
+        json.dumps({"topic": task.topic or "", "script_text": task.script_text, "options": options}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
     proc = await asyncio.create_subprocess_exec(
         sys.executable, "-u", str(BASE / "runner.py"),
-        "--topic", task.topic or "", "--task-id", tid, "--out-dir", str(config.OUTPUT_DIR),
+        "--job-file", str(job_file), "--task-id", tid, "--out-dir", str(config.OUTPUT_DIR),
         cwd=str(BASE), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         env=os.environ.copy(), start_new_session=True, limit=1 << 20,
     )
@@ -183,8 +194,8 @@ async def process_task(bot: Bot, task) -> None:
             trace = err.get("traceback") or "\n".join(state["stderr_tail"])
             await _fail(bot, task, live, msg, trace)
     finally:
-        for ext in ("mp4", "jpg"):  # диск эфемерный — чистим сразу
-            (config.OUTPUT_DIR / f"{tid}.{ext}").unlink(missing_ok=True)
+        for name in (f"{tid}.mp4", f"{tid}.jpg", f"{tid}.ass", f"{tid}.sub.mp4", f"{tid}.job.json"):
+            (config.OUTPUT_DIR / name).unlink(missing_ok=True)  # диск эфемерный — чистим сразу
 
 
 async def _fail(bot: Bot, task, live: LiveLog, msg: str, trace: str) -> None:

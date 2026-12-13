@@ -1,4 +1,5 @@
 """Общие настройки и логирование. Все секреты — только из переменных окружения."""
+import hashlib
 import logging
 import os
 from logging.handlers import RotatingFileHandler
@@ -33,7 +34,9 @@ ALLOWED_USER_IDS = _ids(os.getenv("ALLOWED_USER_IDS", ""))
 # Webhook / polling
 USE_POLLING = os.getenv("USE_POLLING", "0") == "1"
 WEBHOOK_BASE_URL = (os.getenv("WEBHOOK_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").rstrip("/")
-WEBHOOK_SECRET = os.getenv("WEBHOOK_SECRET", "")  # только A-Za-z0-9_-
+# Telegram принимает в secret_token только A-Za-z0-9_- (Render generateValue даёт +,/,=), поэтому берём хеш
+_raw_secret = os.getenv("WEBHOOK_SECRET", "")
+WEBHOOK_SECRET = hashlib.sha256(_raw_secret.encode()).hexdigest()[:48] if _raw_secret else ""
 PORT = int(os.getenv("PORT", "10000"))
 
 # Очередь / воркер

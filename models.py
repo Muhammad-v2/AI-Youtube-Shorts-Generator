@@ -39,5 +39,7 @@ class Task(Base):
     video_url: Mapped[Optional[str]] = mapped_column(Text)  # ссылка R2 (если настроен)
     telegram_file_id: Mapped[Optional[str]] = mapped_column(Text)  # file_id уже отправленного видео
     title: Mapped[Optional[str]] = mapped_column(Text)
+    script_text: Mapped[Optional[str]] = mapped_column(Text)  # свой сценарий (если задан)
+    options: Mapped[Optional[str]] = mapped_column(Text)  # JSON: style, lang, voice, subs
     error_message: Mapped[Optional[str]] = mapped_column(Text)
     log_text: Mapped[Optional[str]] = mapped_column(Text, default="")

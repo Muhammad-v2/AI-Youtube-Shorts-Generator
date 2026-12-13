@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import String, cast, func, select, update
+from sqlalchemy import String, cast, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import config
@@ -52,6 +52,9 @@ Session: Optional[async_sessionmaker[AsyncSession]] = (
 async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        # create_all не меняет уже существующие таблицы — добавляем новые колонки вручную
+        await conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS script_text TEXT"))
+        await conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS options TEXT"))
 
 
 def _now() -> datetime:
@@ -76,9 +79,14 @@ async def bump_total_generated(user_id: int) -> None:
 
 
 # ---------- tasks: создание / очередь ----------
-async def create_task(user_id: int, chat_id: int, topic: str) -> Task:
+async def create_task(
+    user_id: int, chat_id: int, topic: str, script_text: Optional[str] = None, options: Optional[str] = None
+) -> Task:
     async with Session() as s, s.begin():
-        task = Task(telegram_user_id=user_id, chat_id=chat_id, topic=topic, status=PENDING, log_text="")
+        task = Task(
+            telegram_user_id=user_id, chat_id=chat_id, topic=topic, status=PENDING, log_text="",
+            script_text=script_text, options=options,
+        )
         s.add(task)
         await s.flush()
         await s.refresh(task)

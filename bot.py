@@ -2,7 +2,9 @@
 Render (web service): webhook.  Локально: USE_POLLING=1 (long polling)."""
 import asyncio
 import html
+import json
 import logging
+import re
 from datetime import datetime, timezone
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
@@ -28,6 +30,73 @@ LABEL = {"pending": "в очереди", "processing": "в работе", "done"
 
 class Gen(StatesGroup):
     waiting_topic = State()
+    waiting_script = State()
+
+
+# ---- параметры задачи: /generate тема | стиль: ... | язык: ru | голос: муж | субтитры: нет ----
+OPT_KEYS = {
+    "стиль": "style", "style": "style",
+    "язык": "lang", "lang": "lang",
+    "голос": "voice", "voice": "voice",
+    "субтитры": "subs", "subs": "subs", "титры": "subs",
+}
+LANGS = {
+    "ru": "ru", "рус": "ru", "русский": "ru", "en": "en", "англ": "en", "английский": "en",
+    "pt-br": "pt-BR", "pt": "pt-BR", "португальский": "pt-BR", "de": "de", "немецкий": "de",
+    "es": "es", "испанский": "es", "fr": "fr", "французский": "fr", "tr": "tr", "турецкий": "tr",
+    "uk": "uk", "украинский": "uk",
+}
+VOICE_WORDS = {"муж", "мужской", "male", "m", "жен", "женский", "female", "f"}
+OFF_WORDS = {"нет", "no", "off", "0", "выкл", "false"}
+ON_WORDS = {"да", "yes", "on", "1", "вкл", "true"}
+
+
+def parse_args(raw: str) -> tuple[str, dict, str | None]:
+    """'тема | стиль: мрачный | язык: ru' → ('тема', {'style': 'мрачный', 'lang': 'ru'}, None)."""
+    parts = [p.strip() for p in (raw or "").split("|")]
+    head, opts = parts[0], {}
+    for p in parts[1:]:
+        if not p:
+            continue
+        if ":" not in p:
+            return head, opts, f"Не понял «{p}». Формат: ключ: значение (стиль, язык, голос, субтитры)."
+        k, v = (x.strip() for x in p.split(":", 1))
+        key = OPT_KEYS.get(k.lower())
+        if key is None:
+            return head, opts, f"Неизвестный параметр «{k}». Доступно: стиль, язык, голос, субтитры."
+        if key == "style":
+            if len(v) > 300:
+                return head, opts, "Стиль слишком длинный (максимум 300 символов)."
+            opts["style"] = v
+        elif key == "lang":
+            if v.lower() not in LANGS:
+                return head, opts, "Язык: ru, en, pt-BR, de, es, fr, tr, uk."
+            opts["lang"] = LANGS[v.lower()]
+        elif key == "voice":
+            if v.lower() not in VOICE_WORDS and not re.fullmatch(r"[A-Za-z]{2,3}-[A-Za-z]{2,4}-\w+Neural", v):
+                return head, opts, "Голос: «муж», «жен» или полное имя, например ru-RU-DmitryNeural."
+            opts["voice"] = v
+        elif key == "subs":
+            if v.lower() in OFF_WORDS:
+                opts["subs"] = False
+            elif v.lower() in ON_WORDS:
+                opts["subs"] = True
+            else:
+                return head, opts, "Субтитры: да или нет."
+    return head, opts, None
+
+
+def describe_opts(opts: dict) -> str:
+    bits = []
+    if opts.get("lang"):
+        bits.append(f"язык {opts['lang']}")
+    if opts.get("voice"):
+        bits.append(f"голос {html.escape(opts['voice'])}")
+    if opts.get("style"):
+        bits.append(f"стиль «{html.escape(opts['style'][:80])}»")
+    if "subs" in opts:
+        bits.append("субтитры " + ("да" if opts["subs"] else "нет"))
+    return ("\nПараметры: " + ", ".join(bits)) if bits else ""
 
 
 class Whitelist(BaseMiddleware):
@@ -60,6 +129,10 @@ async def cmd_start(m: Message, state: FSMContext):
     await m.answer(
         "👋 Я генерирую YouTube Shorts из темы.\n\n"
         "/generate &lt;тема&gt; — создать видео (<code>/generate авто</code> — тему выберет AI)\n"
+        "/script — видео по твоему готовому тексту\n"
+        "\nПараметры (по желанию), через «|»:\n"
+        "<code>/generate Волки | стиль: мрачный, кинематографичный | язык: ru | голос: муж | субтитры: нет</code>\n"
+        "Язык: ru, en, pt-BR, de, es, fr, tr, uk. Голос: муж / жен. По умолчанию субтитры включены.\n\n"
         "/status — активные задачи\n"
         "/history — последние 10 задач\n"
         "/cancel &lt;id&gt; — отменить задачу\n"
@@ -71,21 +144,57 @@ async def cmd_start(m: Message, state: FSMContext):
 @router.message(Command("generate"))
 async def cmd_generate(m: Message, command: CommandObject, state: FSMContext):
     await state.clear()
-    topic = (command.args or "").strip()
+    topic, opts, err = parse_args(command.args or "")
+    if err:
+        await m.answer("⚠️ " + err)
+        return
     if not topic:
         await state.set_state(Gen.waiting_topic)
+        await state.update_data(opts=opts)
         await m.answer("✍️ Напиши тему видео (или «авто», чтобы тему выбрал AI):")
         return
-    await _enqueue(m, topic)
+    await _enqueue(m, topic, opts)
 
 
 @router.message(Gen.waiting_topic, F.text, ~F.text.startswith("/"))
 async def got_topic(m: Message, state: FSMContext):
+    opts = (await state.get_data()).get("opts") or {}
     await state.clear()
-    await _enqueue(m, m.text.strip())
+    await _enqueue(m, m.text.strip(), opts)
 
 
-async def _enqueue(m: Message, topic: str):
+@router.message(Command("script"))
+async def cmd_script(m: Message, command: CommandObject, state: FSMContext):
+    await state.clear()
+    head, opts, err = parse_args("x " + (command.args or ""))  # только параметры: язык/голос/стиль/субтитры
+    if err:
+        await m.answer("⚠️ " + err)
+        return
+    await state.set_state(Gen.waiting_script)
+    await state.update_data(opts=opts)
+    await m.answer(
+        "📝 Пришли текст сценария одним сообщением (до 3000 символов).\n"
+        "Каждая строка = отдельная сцена. Если строк нет — разобью по предложениям. "
+        "Текст озвучу как есть, видео подберу по смыслу.\n"
+        "Язык определю сам (кириллица → русский) или укажи: <code>/script | язык: en</code>" + describe_opts(opts)
+    )
+
+
+@router.message(Gen.waiting_script, F.text, ~F.text.startswith("/"))
+async def got_script(m: Message, state: FSMContext):
+    opts = (await state.get_data()).get("opts") or {}
+    await state.clear()
+    text = m.text.strip()
+    if len(text) > 3000:
+        await m.answer("Сценарий слишком длинный (максимум 3000 символов).")
+        return
+    if len(text) < 40:
+        await m.answer("Сценарий слишком короткий (нужно хотя бы пара предложений).")
+        return
+    await _enqueue(m, "", opts, script_text=text)
+
+
+async def _enqueue(m: Message, topic: str, opts: dict, script_text: str | None = None):
     if topic.lower() in ("авто", "auto"):
         topic = ""
     if len(topic) > 200:
@@ -95,10 +204,13 @@ async def _enqueue(m: Message, topic: str):
     if await db.count_active(uid) >= config.MAX_ACTIVE_PER_USER:
         await m.answer(f"У тебя уже {config.MAX_ACTIVE_PER_USER} активных задач. Дождись или /cancel.")
         return
-    task = await db.create_task(uid, m.chat.id, topic)
+    task = await db.create_task(
+        uid, m.chat.id, topic, script_text=script_text, options=json.dumps(opts, ensure_ascii=False) if opts else None
+    )
     ahead = await db.queue_position(task)
+    what = "свой сценарий" if script_text else one_line(topic, 80)
     await m.answer(
-        f"✅ Задача <code>{short(task)}</code> создана.\nТема: <i>{one_line(topic, 80)}</i>\n"
+        f"✅ Задача <code>{short(task)}</code> создана.\nТема: <i>{what}</i>{describe_opts(opts)}\n"
         f"Впереди в очереди: {ahead}"
     )
     if not await dispatcher.trigger_worker():
@@ -183,6 +295,7 @@ def make_dispatcher() -> Dispatcher:
 async def _set_commands(bot: Bot):
     await bot.set_my_commands([
         BotCommand(command="generate", description="Создать видео по теме"),
+        BotCommand(command="script", description="Видео по своему тексту"),
         BotCommand(command="status", description="Статус задач"),
         BotCommand(command="history", description="Последние 10 задач"),
         BotCommand(command="cancel", description="Отменить задачу по id"),

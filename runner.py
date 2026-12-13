@@ -1,16 +1,16 @@
 """Обёртка над пайплайном AutoShorts AI (написана по реальному коду репозитория).
 
 Запускается воркером как отдельный процесс:
-    python runner.py --topic "Тема" --task-id <uuid> --out-dir output
+    python runner.py --task-id <uuid> --out-dir output [--job-file job.json | --topic "Тема"]
+
+job.json: {"topic": "...", "script_text": "свой сценарий или null",
+           "options": {"style": "...", "lang": "ru", "voice": "муж", "subs": true}}
 
 Контракт вывода:
-  * stdout — ТОЛЬКО JSON-строки (по одной на событие):
-      {"event":"stage","stage":"script","msg":"Сценарий готов","pct":20}
-      {"event":"result","video_path":...,"preview_path":...,"title":...,"description":...,"tags":[...]}
-      {"event":"error","message":...,"traceback":...}
+  * stdout — ТОЛЬКО JSON-строки: {"event":"stage"|"result"|"error", ...}
   * stderr — всё, что печатают модули репозитория (print с эмодзи, ffmpeg).
 
-Вызовы такие же, как в оригинальном main.py:
+Вызовы пайплайна как в оригинальном main.py:
   ContentBrain().get_trending_topic() / generate_script(topic, lang=...) / generate_metadata(topic, script)
   await AudioEngine(voice=...).process_script(script)
   AssetManager().get_videos(script)
@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 import traceback
 
@@ -34,8 +35,25 @@ sys.path.insert(0, ROOT)
 
 _REAL_STDOUT = sys.stdout
 
-# Язык сценария и голос edge-tts. 'ru' требует заменённого modules/brain.py (см. DEPLOY.md)
-VOICES = {"en": "en-US-AvaNeural", "pt-BR": "pt-BR-FranciscaNeural", "ru": "ru-RU-SvetlanaNeural"}
+# Языки сценария (оригинальный brain.py знает только pt-BR и английский — добавляем остальные на лету)
+LANG_NAMES = {
+    "en": "ENGLISH", "pt-BR": "PORTUGUESE (Brasil)", "ru": "RUSSIAN", "de": "GERMAN",
+    "es": "SPANISH", "fr": "FRENCH", "tr": "TURKISH", "uk": "UKRAINIAN",
+}
+# (женский, мужской) голос edge-tts для каждого языка
+LANG_VOICES = {
+    "en": ("en-US-AvaNeural", "en-US-AndrewNeural"),
+    "pt-BR": ("pt-BR-FranciscaNeural", "pt-BR-AntonioNeural"),
+    "ru": ("ru-RU-SvetlanaNeural", "ru-RU-DmitryNeural"),
+    "de": ("de-DE-KatjaNeural", "de-DE-ConradNeural"),
+    "es": ("es-ES-ElviraNeural", "es-ES-AlvaroNeural"),
+    "fr": ("fr-FR-DeniseNeural", "fr-FR-HenriNeural"),
+    "tr": ("tr-TR-EmelNeural", "tr-TR-AhmetNeural"),
+    "uk": ("uk-UA-PolinaNeural", "uk-UA-OstapNeural"),
+}
+MALE = {"муж", "мужской", "male", "m", "man"}
+FEMALE = {"жен", "женский", "female", "f", "woman"}
+MAX_SCENES = 20
 
 
 def emit(event: str, **payload) -> None:
@@ -71,8 +89,7 @@ class Tee:
         return getattr(self.real, name)
 
 
-# Прогресс монтажа: composer печатает "Processing Scene N" на каждую сцену
-PROGRESS = {"phase": "", "done": 0, "total": 1}
+PROGRESS = {"phase": "", "done": 0, "total": 1}  # composer печатает "Processing Scene N" на каждую сцену
 
 
 def stage(stage_id: str, msg: str, pct: int) -> None:
@@ -83,9 +100,109 @@ def _on_line(line: str) -> None:
     if PROGRESS["phase"] == "montage" and re.search(r"Processing Scene\s+\d+", line):
         PROGRESS["done"] += 1
         share = min(PROGRESS["done"] / max(PROGRESS["total"], 1), 1.0)
-        stage("montage", f"Монтаж {int(share * 100)}%", 61 + int(share * 28))
+        stage("montage", f"Монтаж {int(share * 100)}%", 61 + int(share * 24))
 
 
+# ---------------------------------------------------------------- опции
+def _truthy(v, default: bool) -> bool:
+    if v is None:
+        return default
+    if isinstance(v, bool):
+        return v
+    return str(v).strip().lower() not in ("0", "no", "off", "false", "нет", "")
+
+
+def pick_voice(lang: str, voice: str | None) -> str:
+    female, male = LANG_VOICES.get(lang, LANG_VOICES["en"])
+    v = (voice or os.getenv("VIDEO_VOICE") or "").strip()
+    if not v:
+        return female
+    if v.lower() in MALE:
+        return male
+    if v.lower() in FEMALE:
+        return female
+    return v  # полное имя голоса edge-tts, например ru-RU-DmitryNeural
+
+
+def detect_lang(text: str, default: str) -> str:
+    letters = [c for c in text if c.isalpha()]
+    if letters and sum("\u0400" <= c <= "\u04ff" for c in letters) / len(letters) > 0.5:
+        return "uk" if re.search(r"[іїєґ]", text.lower()) else "ru"
+    return default
+
+
+def ensure_lang_support() -> None:
+    """Оригинальный brain.py выбирает только между pt-BR и английским. Подменяем одну строку в
+    generate_script на лету (файл репозитория не трогаем)."""
+    from modules import brain as brain_mod
+
+    src = inspect.getsource(brain_mod.ContentBrain.generate_script)
+    if "LANG_NAMES" in src or "RUSSIAN" in src:
+        return  # уже пропатчено (например, optional/brain.py)
+    old = '"Strictly in PORTUGUESE (Brasil)" if lang == "pt-BR" else "Strictly in ENGLISH"'
+    if old not in src:
+        raise RuntimeError("Не удалось включить доп. языки: строка lang_instruction в brain.py изменилась")
+    patched = textwrap.dedent(src).replace(old, '"Strictly in " + LANG_NAMES.get(lang, "ENGLISH")')
+    brain_mod.LANG_NAMES = LANG_NAMES
+    ns: dict = {}
+    exec(compile(patched, "<patched generate_script>", "exec"), brain_mod.__dict__, ns)
+    brain_mod.ContentBrain.generate_script = ns["generate_script"]
+
+
+# ---------------------------------------------------------------- свой сценарий
+def split_script(text: str) -> list[str]:
+    """Свой текст → сцены. Если есть переносы строк — каждая строка сцена, иначе делим по предложениям."""
+    text = text.strip()
+    rows = [r.strip() for r in text.splitlines() if r.strip()]
+    if len(rows) >= 2:  # автор сам разбил на строки — уважаем это, ничего не склеиваем
+        merged = rows
+    else:
+        parts = [p.strip() for p in re.split(r"(?<=[.!?…])\s+", text) if p.strip()]
+        merged = []
+        for p in parts:  # слишком короткие фразы клеим со следующими
+            if merged and len(merged[-1]) < 30:
+                merged[-1] += " " + p
+            else:
+                merged.append(p)
+    while len(merged) > MAX_SCENES:  # слишком много — склеиваем соседние
+        step = -(-len(merged) // MAX_SCENES)
+        merged = [" ".join(merged[i:i + step]) for i in range(0, len(merged), step)]
+    return merged
+
+
+def build_custom_script(brain_mod, texts: list[str], style: str) -> list[dict]:
+    """Текст пользователя остаётся как есть; Gemini подбирает только поисковые слова для стоковых видео."""
+    numbered = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(texts))
+    prompt = f"""You are a video editor choosing stock footage for a YouTube Short voiceover.
+For EACH numbered sentence give TWO distinct, literal stock-footage search terms in ENGLISH
+(visual_1 matches the start of the sentence, visual_2 the end) and a one-word mood.
+Visual style requested by the author: {style or "neutral, cinematic, high quality"}.
+Return ONLY a JSON list in the same order: [{{"id": 1, "visual_1": "...", "visual_2": "...", "mood": "..."}}]
+Sentences:
+{numbered}"""
+    visuals: list = []
+    for _ in range(3):
+        try:
+            raw = brain_mod._generate(prompt).text.replace("```json", "").replace("```", "").strip()
+            data = json.loads(raw)
+            if isinstance(data, list) and len(data) >= len(texts):
+                visuals = data
+                break
+        except Exception as e:
+            print(f"⚠️ Не удалось подобрать визуалы ({e}), пробую ещё раз")
+    scenes = []
+    for i, t in enumerate(texts):
+        v = visuals[i] if i < len(visuals) and isinstance(visuals[i], dict) else {}
+        scenes.append({
+            "id": i + 1, "text": t,
+            "visual_1": str(v.get("visual_1") or "nature landscape cinematic"),
+            "visual_2": str(v.get("visual_2") or "city timelapse aerial"),
+            "mood": str(v.get("mood") or "neutral"),
+        })
+    return brain_mod.ContentBrain._sanitize(scenes) or []
+
+
+# ---------------------------------------------------------------- прочее
 def _make_preview(video: str, out_jpg: str):
     try:
         subprocess.run(
@@ -95,6 +212,14 @@ def _make_preview(video: str, out_jpg: str):
         return out_jpg if os.path.exists(out_jpg) else None
     except Exception:
         return None
+
+
+def _video_duration(path: str) -> float:
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+        capture_output=True, text=True, timeout=30,
+    ).stdout.strip()
+    return float(out)
 
 
 def _preflight() -> None:
@@ -120,35 +245,53 @@ def _preflight() -> None:
         print("⚠️ Нет assets/avatar/avatars.mp4 — монтаж пойдёт без вставки аватара")
 
 
-async def run(topic: str, task_id: str, out_dir: str) -> dict:
+async def run(job: dict, task_id: str, out_dir: str) -> dict:
     stage("start", "Запуск пайплайна", 2)
     _preflight()
 
     # Импорт после chdir/sys.path и установки шима; ошибки импорта попадут в общий обработчик
+    from modules import brain as brain_mod
     from modules.asset_manager import AssetManager
     from modules.audio import AudioEngine
     from modules.brain import ContentBrain
     from modules.composer import Composer
 
-    lang = os.getenv("VIDEO_LANG", "en")
-    voice = os.getenv("VIDEO_VOICE") or VOICES.get(lang, VOICES["en"])
-    if lang == "ru" and "RUSSIAN" not in inspect.getsource(ContentBrain.generate_script):
-        raise RuntimeError("VIDEO_LANG=ru: замени modules/brain.py файлом optional/brain.py из архива")
+    opts = job.get("options") or {}
+    topic = (job.get("topic") or "").strip()
+    custom = (job.get("script_text") or "").strip()
+    style = (opts.get("style") or "").strip()
+    default_lang = os.getenv("VIDEO_LANG", "en")
+    lang = opts.get("lang") or (detect_lang(custom, default_lang) if custom else default_lang)
+    if lang not in LANG_NAMES:
+        raise RuntimeError(f"Язык «{lang}» не поддерживается. Доступно: {', '.join(LANG_NAMES)}")
+    voice = pick_voice(lang, opts.get("voice"))
+    subs_on = _truthy(opts.get("subs"), os.getenv("SUBTITLES", "1") != "0")
 
     # --- 1. BRAIN ---
     brain = ContentBrain()
-    if not topic:
-        topic = await asyncio.to_thread(brain.get_trending_topic)
-        stage("topic", f"Тема выбрана: {topic}", 8)
-    script = await asyncio.to_thread(lambda: brain.generate_script(topic, lang=lang))
-    if not script:
-        raise RuntimeError("Gemini не вернул пригодный сценарий (проверь GEMINI_API_KEY и квоты)")
-    stage("script", f"Сценарий готов ({len(script)} сцен)", 20)
+    if custom:
+        texts = split_script(custom)
+        topic = topic or texts[0][:80]
+        script = await asyncio.to_thread(build_custom_script, brain_mod, texts, style)
+        stage("script", f"Свой сценарий принят ({len(script)} сцен)", 20)
+    else:
+        ensure_lang_support()
+        if not topic:
+            topic = await asyncio.to_thread(brain.get_trending_topic)
+            stage("topic", f"Тема выбрана: {topic}", 8)
+        prompt_topic = topic
+        if style:  # стиль автора добавляем к теме — brain подставляет её в промпт Gemini
+            prompt_topic = (f"{topic}\n\nAUTHOR'S STYLE REQUIREMENTS (follow strictly for tone, wording AND the "
+                            f"visual search terms): {style}")
+        script = await asyncio.to_thread(lambda: brain.generate_script(prompt_topic, lang=lang))
+        if not script:
+            raise RuntimeError("Gemini не вернул пригодный сценарий (проверь GEMINI_API_KEY и квоты)")
+        stage("script", f"Сценарий готов ({len(script)} сцен)", 20)
 
     # --- 2. AUDIO ---
     script = await AudioEngine(voice=voice).process_script(script)
     if not script:
-        raise RuntimeError("Не удалось озвучить ни одной сцены (edge-tts недоступен?)")
+        raise RuntimeError("Не удалось озвучить ни одной сцены (edge-tts недоступен или неверный голос)")
     stage("audio", "Озвучка готова", 40)
 
     # --- 3. ASSETS ---
@@ -165,15 +308,39 @@ async def run(topic: str, task_id: str, out_dir: str) -> dict:
     if not scene_paths:
         raise RuntimeError("Не удалось собрать ни одной сцены")
     PROGRESS["phase"] = ""
-    stage("stitch", "Склейка сцен с переходами", 90)
+    stage("stitch", "Склейка сцен с переходами", 86)
     final = await asyncio.to_thread(composer.concatenate_with_transitions, scene_paths, f"{task_id}.mp4")
     if not final or not os.path.exists(final):
         raise RuntimeError("Склейка не удалась (см. лог ffmpeg)")
 
-    # --- 5. Метаданные (Gemini; при сбое brain сам вернёт запасной вариант) ---
+    os.makedirs(out_dir, exist_ok=True)
+
+    # --- 5. Субтитры ---
+    if subs_on:
+        try:
+            import subtitles
+
+            by_id = {}
+            for p in scene_paths:  # composer называет файлы scene_<id>.mp4
+                m = re.search(r"scene_(\d+)", os.path.basename(p))
+                if m:
+                    by_id[int(m.group(1))] = p
+            pairs = [(s, by_id[s["id"]]) for s in script if s["id"] in by_id]
+            durations = [await asyncio.to_thread(_video_duration, p) for _, p in pairs]
+            ass = os.path.join(out_dir, f"{task_id}.ass")
+            n = subtitles.build_ass([s for s, _ in pairs], durations, ass)
+            subbed = os.path.join(out_dir, f"{task_id}.sub.mp4")
+            await asyncio.to_thread(subtitles.burn, final, ass, subbed)
+            shutil.move(subbed, final)
+            os.remove(ass)
+            stage("subs", f"Субтитры добавлены ({n} реплик)", 93)
+        except Exception as e:  # субтитры не должны губить готовое видео
+            print(f"⚠️ Субтитры пропущены: {type(e).__name__}: {e}")
+            stage("subs", "Субтитры не удалось добавить — отправляю без них", 93)
+
+    # --- 6. Метаданные (Gemini; при сбое brain сам вернёт запасной вариант) ---
     meta = await asyncio.to_thread(brain.generate_metadata, topic, script)
 
-    os.makedirs(out_dir, exist_ok=True)
     video_path = os.path.join(out_dir, f"{task_id}.mp4")
     shutil.move(final, video_path)
     preview = _make_preview(video_path, os.path.join(out_dir, f"{task_id}.jpg"))
@@ -199,13 +366,18 @@ async def run(topic: str, task_id: str, out_dir: str) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--topic", default="")
+    ap.add_argument("--job-file", default="")
     ap.add_argument("--task-id", required=True)
     ap.add_argument("--out-dir", default=os.path.join(ROOT, "output"))
     args = ap.parse_args()
 
     sys.stdout = Tee(sys.__stderr__, _on_line)  # print() модулей → stderr
     try:
-        res = asyncio.run(run(args.topic.strip(), args.task_id, args.out_dir))
+        job = {"topic": args.topic}
+        if args.job_file:
+            with open(args.job_file, encoding="utf-8") as f:
+                job = json.load(f)
+        res = asyncio.run(run(job, args.task_id, args.out_dir))
         emit("result", **res)
         return 0
     except Exception as e:
