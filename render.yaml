@@ -1,0 +1,23 @@
+# БЕСПЛАТНЫЙ вариант: на Render только web-сервис с ботом (free).
+# Рендер видео выполняет GitHub Actions (.github/workflows/worker.yml) — бесплатно для публичного форка.
+# Платный вариант с постоянным воркером на Render: optional/render.paid.yaml
+services:
+  - type: web
+    name: shorts-bot
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python bot.py
+    plan: free                 # засыпает через 15 мин простоя — первое сообщение после сна отвечается с задержкой
+    region: frankfurt          # держи тот же регион, что у Neon
+    healthCheckPath: /health
+    envVars:
+      - { key: BOT_TOKEN, sync: false }
+      - { key: DATABASE_URL, sync: false }
+      - { key: ALLOWED_USER_IDS, sync: false }
+      - { key: GITHUB_TOKEN, sync: false }
+      - { key: GITHUB_REPO, sync: false }              # твойлогин/AI-Youtube-Shorts-Generator
+      - { key: GITHUB_REF_NAME, value: "Main" }
+      - { key: WEBHOOK_SECRET, generateValue: true }   # RENDER_EXTERNAL_URL Render подставляет сам
+      - { key: APP_PASSWORD, generateValue: true }     # нужны только если запускать webapp.py
+      - { key: FLASK_SECRET_KEY, generateValue: true }
+      - { key: PYTHONUNBUFFERED, value: "1" }
