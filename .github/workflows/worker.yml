@@ -1,0 +1,31 @@
+name: shorts-worker
+on:
+  workflow_dispatch:
+concurrency:
+  group: shorts-worker
+  cancel-in-progress: false
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-cloud.txt
+      - name: Process queue
+        run: python worker.py --once
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          PIXABAY_API_KEY: ${{ secrets.PIXABAY_API_KEY }}
+          VIDEO_PROVIDER: pixabay
+          VIDEO_LANG: ${{ vars.VIDEO_LANG || 'en' }}
+          TASK_TIMEOUT_SEC: "3000"
+          PYTHONUNBUFFERED: "1"
