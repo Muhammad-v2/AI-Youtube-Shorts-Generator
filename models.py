@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import BigInteger, DateTime, Integer, String, Text, func
+from sqlalchemy import BigInteger, DateTime, Integer, LargeBinary, String, Text, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -42,5 +42,28 @@ class Task(Base):
     title: Mapped[Optional[str]] = mapped_column(Text)
     script_text: Mapped[Optional[str]] = mapped_column(Text)  # свой сценарий (если задан)
     options: Mapped[Optional[str]] = mapped_column(Text)  # JSON: style, lang, voice, subs
+    meta: Mapped[Optional[str]] = mapped_column(Text)  # JSON: title, description, hashtags, scenes, published
     error_message: Mapped[Optional[str]] = mapped_column(Text)
     log_text: Mapped[Optional[str]] = mapped_column(Text, default="")
+
+
+class VideoBlob(Base):
+    """Готовое видео для публикации после проверки (Render/Actions не хранят файлы). Чистится через BLOB_KEEP_DAYS."""
+
+    __tablename__ = "video_blobs"
+
+    task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    size: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SocialAccount(Base):
+    """Подключённый аккаунт YouTube/TikTok; data — JSON с токенами, зашифрованный Fernet."""
+
+    __tablename__ = "social_accounts"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    platform: Mapped[str] = mapped_column(String(16), primary_key=True)
+    data: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

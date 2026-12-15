@@ -53,6 +53,16 @@ R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "")
 R2_BUCKET = os.getenv("R2_BUCKET", "")
 R2_PUBLIC_BASE_URL = os.getenv("R2_PUBLIC_BASE_URL", "").rstrip("/")  # если бакет публичный
 
+# Публикация (необязательно): OAuth-ключи YouTube и TikTok, шифрование токенов
+GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
+TIKTOK_CLIENT_KEY = os.getenv("TIKTOK_CLIENT_KEY", "")
+TIKTOK_CLIENT_SECRET = os.getenv("TIKTOK_CLIENT_SECRET", "")
+TIKTOK_MODE = os.getenv("TIKTOK_MODE", "direct")  # direct = сразу в общий доступ (иначе/при отказе — черновики); draft = всегда черновики
+YT_PRIVACY = os.getenv("YT_PRIVACY", "public")  # public | unlisted | private
+TOKEN_ENC_KEY = os.getenv("TOKEN_ENC_KEY", "") or BOT_TOKEN  # из чего выводится ключ шифрования токенов соцсетей
+BLOB_KEEP_DAYS = int(os.getenv("BLOB_KEEP_DAYS", "3"))  # сколько дней хранить готовое видео в базе для публикации
+
 TG_MAX_UPLOAD = 49 * 1024 * 1024  # лимит Bot API на отправку файла ботом — 50 МБ
 
 

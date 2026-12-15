@@ -62,6 +62,32 @@ GitHub → твоё фото → **Settings → Developer settings → Personal 
 
 Видео больше 50 МБ бот автоматически пережимает под лимит Telegram.
 
+## Публикация, правки и тренды
+
+**Как работает.** После рендера бот присылает видео с названием, описанием и хештегами и кнопками: ▶️ YouTube, ▶️ TikTok, 🚀 В оба, ✏️ Править, 🔁 Ещё раз. Публикация идёт только после твоего нажатия. Видео хранится в базе 3 дня (чтобы можно было опубликовать после проверки).
+
+**Правки (✏️):** название, описание, хештеги (присылаешь текстом) и «Сцены и видеоряд»: меняешь текст сцены или поисковые слова для видео, затем «🔨 Пересобрать видео».
+
+**Тренды:** если задан `YOUTUBE_API_KEY` (секрет Actions), перед сценарием бот находит самые просматриваемые Shorts по теме, учитывает их хуки и хештеги и подбирает название, описание и хештеги.
+
+### Подключение YouTube (один раз)
+1. console.cloud.google.com → создай проект.
+2. **APIs & Services → Library** → «YouTube Data API v3» → **Enable**.
+3. **OAuth consent screen** (Google Auth Platform): тип External, имя приложения, твоя почта. В **Test users** добавь свой Gmail. Затем нажми **Publish app** (иначе токен живёт 7 дней). При входе Google предупредит «приложение не проверено»: **Advanced → Go to …**.
+4. **Credentials → Create credentials → OAuth client ID → Web application.** В Authorized redirect URIs: `https://ТВОЙ-СЕРВИС.onrender.com/oauth/youtube/callback`. Скопируй Client ID и Client secret.
+5. **Create credentials → API key** → ограничь на YouTube Data API v3 → скопируй (для трендов).
+6. Render → shorts-bot → **Environment → Add**: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`. GitHub → Settings → Secrets → Actions: `YOUTUBE_API_KEY`.
+7. В боте: `/connect` → «Подключить YouTube» → войди в аккаунт канала.
+
+### Подключение TikTok
+1. developers.tiktok.com → войди → **Manage apps → Connect an app**. Заполни название, описание, категорию (могут понадобиться ссылки на условия и политику конфиденциальности).
+2. Добавь продукты **Login Kit** (Redirect URI: `https://ТВОЙ-СЕРВИС.onrender.com/oauth/tiktok/callback`) и **Content Posting API** (включи Direct Post). Scopes: `user.info.basic`, `video.upload`, `video.publish`.
+3. Добавь свой TikTok-аккаунт как тестового пользователя (Sandbox / Target users).
+4. Скопируй Client key и Client secret → Render Environment: `TIKTOK_CLIENT_KEY`, `TIKTOK_CLIENT_SECRET`.
+5. В боте: `/connect` → «Подключить TikTok».
+
+**Важно про TikTok:** приложение без аудита TikTok не может публиковать в открытый аккаунт. Тогда бот сам кладёт видео в **черновики TikTok**: открываешь приложение и жмёшь «Опубликовать». Чтобы публиковалось сразу, нужно пройти аудит TikTok (подаётся в консоли приложения); одобрят ли его для личного инструмента, заранее неизвестно.
+
 ## Если не работает
 | Симптом | Что делать |
 |---|---|

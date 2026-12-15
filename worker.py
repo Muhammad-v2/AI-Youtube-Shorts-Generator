@@ -22,6 +22,7 @@ from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarku
 
 import config
 import db
+import reviewkit
 import storage
 from models import CANCELLED, DONE, FAILED
 
@@ -220,13 +221,19 @@ async def _deliver(bot: Bot, task, live: LiveLog, res: dict) -> None:
     if url:
         await live.push("☁️ Загружено в R2")
 
-    tags = " ".join("#" + str(t).lstrip("#").replace(" ", "") for t in res.get("tags", [])[:8])
-    caption = f"<b>{html.escape(res.get('title') or '')}</b>\n\n{html.escape((res.get('description') or '')[:600])}\n\n{html.escape(tags)}"
+    meta = {"title": res.get("title"), "description": res.get("description"), "hashtags": res.get("hashtags") or [],
+            "tiktok_caption": res.get("tiktok_caption"), "scenes": res.get("scenes") or []}
+    try:  # сначала сохраняем видео и данные для публикации — кнопки под видео заработают сразу
+        await db.set_meta(task.id, meta)
+        await db.save_blob(task.id, open(video, "rb").read())
+        await db.cleanup_blobs(config.BLOB_KEEP_DAYS)
+    except Exception:
+        log.exception("Не удалось сохранить видео для публикации")
+    caption = reviewkit.caption(meta)
     if config.VIDEO_PROVIDER == "pixabay":
-        caption += "\n\n🎞 Стоковые видео: Pixabay"  # просьба Pixabay показывать источник
+        caption = caption[:960] + "\n\n🎞 Стоковые видео: Pixabay"  # просьба Pixabay показывать источник
     if url:
-        caption += f'\n\n<a href="{html.escape(url, quote=True)}">Скачать</a>'
-    caption = caption[:1024]
+        caption = (caption[:880] + f'\n\n<a href="{html.escape(url, quote=True)}">Скачать</a>')[:1024]
 
     file_id = None
     if size <= config.TG_MAX_UPLOAD:
@@ -237,7 +244,7 @@ async def _deliver(bot: Bot, task, live: LiveLog, res: dict) -> None:
             caption=caption,
             thumbnail=FSInputFile(preview) if preview and os.path.exists(preview) else None,
             supports_streaming=True,
-            reply_markup=repeat_markup(task.id),
+            reply_markup=reviewkit.review_markup(task.id),
         )
         file_id = msg.video.file_id if msg.video else None
     elif url:

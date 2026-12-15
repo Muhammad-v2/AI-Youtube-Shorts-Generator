@@ -29,6 +29,8 @@ import textwrap
 import time
 import traceback
 
+from trends import as_prompt_block, fetch_trends
+
 ROOT = os.path.dirname(os.path.abspath(__file__))
 os.chdir(ROOT)  # модули используют os.getcwd()/assets/...
 sys.path.insert(0, ROOT)
@@ -251,6 +253,45 @@ Sentences:
 
 
 # ---------------------------------------------------------------- прочее
+def make_metadata(brain_mod, brain, topic: str, script: list, lang: str, trends, style: str) -> dict:
+    """Название/описание/хештеги/подпись TikTok. Хештеги выбираются с учётом популярных у топовых роликов."""
+    narration = " ".join(s["text"] for s in script)[:3000]
+    block = as_prompt_block(trends) if trends else "(no trend data available)"
+    prompt = f"""You are a social-media growth expert writing metadata for a short vertical video (YouTube Shorts / TikTok).
+Write everything in {LANG_NAMES.get(lang, "ENGLISH")}.
+Topic: {topic}
+Narration: {narration}
+Tone: {style or "engaging"}
+
+{block}
+
+Rules:
+- "title": up to 70 characters, a curiosity hook, no clickbait punctuation spam.
+- "description": 2-3 engaging sentences plus a short call to action. No hashtags inside.
+- "hashtags": exactly 8 items WITHOUT '#'. Prefer the popular hashtags from the data above that truly fit this video, then relevant niche ones; mix broad and niche; always include "shorts".
+- "tiktok_caption": a hook under 120 characters followed by 4-5 hashtags WITH '#'.
+Return ONLY strict JSON: {{"title": "...", "description": "...", "hashtags": ["..."], "tiktok_caption": "..."}}"""
+    for _ in range(3):
+        try:
+            raw = brain_mod._generate(prompt).text.replace("```json", "").replace("```", "").strip()
+            data = json.loads(raw)
+            tags = [re.sub(r"[^\w]", "", str(t).lstrip("#"), flags=re.UNICODE) for t in data.get("hashtags", [])]
+            tags = [t for t in dict.fromkeys(tags) if t][:12]
+            if data.get("title") and tags:
+                if "shorts" not in [t.lower() for t in tags]:
+                    tags.append("shorts")
+                caption = str(data.get("tiktok_caption") or "").strip() or (
+                    data["title"] + " " + " ".join("#" + t for t in tags[:5]))
+                return {"title": str(data["title"])[:100], "description": str(data.get("description", "")),
+                        "hashtags": tags, "tiktok_caption": caption}
+        except Exception as e:
+            print(f"⚠️ Метаданные: повтор после ошибки ({type(e).__name__}: {e})")
+    old = brain.generate_metadata(topic, script)  # запасной вариант из оригинального brain.py
+    tags = [re.sub(r"[^\w]", "", str(t), flags=re.UNICODE) for t in (old.get("tags") or ["shorts"])][:8]
+    return {"title": old.get("title") or topic, "description": old.get("description", ""), "hashtags": tags,
+            "tiktok_caption": (old.get("title") or topic) + " " + " ".join("#" + t for t in tags[:5] if t)}
+
+
 def _make_preview(video: str, out_jpg: str):
     try:
         subprocess.run(
@@ -317,7 +358,17 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
 
     # --- 1. BRAIN ---
     brain = ContentBrain()
-    if custom:
+    yt_key = os.getenv("YOUTUBE_API_KEY", "")
+    want_trends = bool(yt_key) and _truthy(opts.get("trends"), True)
+    trends = None
+    edited = opts.get("scenes")
+    if edited:  # пересборка: сцены уже отредактированы пользователем — Gemini не вызываем
+        script = brain_mod.ContentBrain._sanitize([dict(s) for s in edited]) or []
+        if not script:
+            raise RuntimeError("Список сцен для пересборки пуст")
+        topic = topic or script[0]["text"][:80]
+        stage("script", f"Сцены с твоими правками приняты ({len(script)})", 20)
+    elif custom:
         texts = split_script(custom)
         topic = topic or texts[0][:80]
         script = await asyncio.to_thread(build_custom_script, brain_mod, texts, style)
@@ -336,10 +387,19 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
         if style:  # стиль автора добавляем к теме — brain подставляет её в промпт Gemini
             prompt_topic += (f"\n\nAUTHOR'S STYLE REQUIREMENTS (follow strictly for tone, wording AND the "
                              f"visual search terms): {style}")
+        if want_trends:  # что делают самые просматриваемые ролики по теме
+            trends = await asyncio.to_thread(fetch_trends, topic, lang, yt_key)
+            if trends:
+                stage("trends", f"Проанализировано популярных Shorts: {len(trends['videos'])}", 12)
+                prompt_topic += ("\n\nTREND INSIGHTS (learn the hook patterns and pacing of what works; never copy "
+                                 "titles or sentences):\n" + as_prompt_block(trends))
         script = await asyncio.to_thread(lambda: brain.generate_script(prompt_topic, lang=lang))
         if not script:
             raise RuntimeError("Gemini не вернул пригодный сценарий (проверь GEMINI_API_KEY и квоты)")
         stage("script", f"Сценарий готов ({len(script)} сцен)", 20)
+    clean_scenes = [{k: s.get(k) for k in ("id", "text", "visual_1", "visual_2", "mood")} for s in script]
+    if want_trends and trends is None and (edited or custom):  # для названия/описания/хештегов
+        trends = await asyncio.to_thread(fetch_trends, topic, lang, yt_key)
 
     # --- 2. AUDIO ---
     script = await AudioEngine(voice=voice).process_script(script)
@@ -394,8 +454,8 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
     if await asyncio.to_thread(shrink_to_limit, final):
         stage("shrink", "Видео пережато под лимит Telegram (50 МБ)", 95)
 
-    # --- 6. Метаданные (Gemini; при сбое brain сам вернёт запасной вариант) ---
-    meta = await asyncio.to_thread(brain.generate_metadata, topic, script)
+    # --- 6. Название, описание, хештеги (Gemini + данные о популярных видео) ---
+    meta = await asyncio.to_thread(make_metadata, brain_mod, brain, topic, script, lang, trends, style)
 
     video_path = os.path.join(out_dir, f"{task_id}.mp4")
     shutil.move(final, video_path)
@@ -413,9 +473,11 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
         "video_path": video_path,
         "preview_path": preview,
         "topic": topic,
-        "title": meta.get("title") or topic,
-        "description": meta.get("description", ""),
-        "tags": meta.get("tags") or ["shorts"],
+        "title": meta["title"],
+        "description": meta["description"],
+        "hashtags": meta["hashtags"],
+        "tiktok_caption": meta["tiktok_caption"],
+        "scenes": clean_scenes,
     }
 
 

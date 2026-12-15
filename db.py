@@ -10,7 +10,7 @@ from sqlalchemy import String, cast, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import config
-from models import CANCELLED, DONE, FAILED, PENDING, PROCESSING, Base, Task, User
+from models import CANCELLED, DONE, FAILED, PENDING, PROCESSING, Base, SocialAccount, Task, User, VideoBlob
 
 LOG_MAX_CHARS = 100_000
 
@@ -56,6 +56,7 @@ async def init_db() -> None:
         await conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS script_text TEXT"))
         await conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS options TEXT"))
         await conn.execute(text("ALTER TABLE users ADD COLUMN IF NOT EXISTS settings TEXT"))
+        await conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS meta TEXT"))
 
 
 def _now() -> datetime:
@@ -246,3 +247,60 @@ async def cancel_task(user_id: int, prefix: str) -> tuple[Optional[Task], bool]:
             .values(status=CANCELLED, finished_at=_now())
         )
         return task, res.rowcount > 0
+
+
+# ---------- мета задачи, видео для публикации, соцсети ----------
+async def get_meta(task_id: uuid.UUID) -> dict:
+    import json
+
+    async with Session() as s:
+        raw = (await s.execute(select(Task.meta).where(Task.id == task_id))).scalar_one_or_none()
+    try:
+        return json.loads(raw) if raw else {}
+    except ValueError:
+        return {}
+
+
+async def set_meta(task_id: uuid.UUID, meta: dict) -> None:
+    import json
+
+    async with Session() as s, s.begin():
+        await s.execute(update(Task).where(Task.id == task_id).values(meta=json.dumps(meta, ensure_ascii=False)))
+
+
+async def save_blob(task_id: uuid.UUID, data: bytes) -> None:
+    async with Session() as s, s.begin():
+        await s.merge(VideoBlob(task_id=task_id, data=data, size=len(data)))
+
+
+async def load_blob(task_id: uuid.UUID) -> Optional[bytes]:
+    async with Session() as s:
+        return (await s.execute(select(VideoBlob.data).where(VideoBlob.task_id == task_id))).scalar_one_or_none()
+
+
+async def cleanup_blobs(max_age_days: int, keep_latest: int = 12) -> int:
+    """Удаляем старые видео и всё, что сверх keep_latest (бесплатная база Neon небольшая)."""
+    cutoff = _now() - timedelta(days=max_age_days)
+    async with Session() as s, s.begin():
+        old = await s.execute(text("DELETE FROM video_blobs WHERE created_at < :c"), {"c": cutoff})
+        extra = await s.execute(text(
+            "DELETE FROM video_blobs WHERE task_id IN (SELECT task_id FROM video_blobs ORDER BY created_at DESC OFFSET :k)"
+        ), {"k": keep_latest})
+        return (old.rowcount or 0) + (extra.rowcount or 0)
+
+
+async def get_account(user_id: int, platform: str) -> Optional[str]:
+    async with Session() as s:
+        return (await s.execute(
+            select(SocialAccount.data).where(SocialAccount.user_id == user_id, SocialAccount.platform == platform)
+        )).scalar_one_or_none()
+
+
+async def set_account(user_id: int, platform: str, data: str) -> None:
+    async with Session() as s, s.begin():
+        await s.merge(SocialAccount(user_id=user_id, platform=platform, data=data, updated_at=_now()))
+
+
+async def delete_account(user_id: int, platform: str) -> None:
+    async with Session() as s, s.begin():
+        await s.execute(text("DELETE FROM social_accounts WHERE user_id=:u AND platform=:p"), {"u": user_id, "p": platform})

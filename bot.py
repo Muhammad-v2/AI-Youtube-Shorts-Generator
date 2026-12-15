@@ -18,6 +18,8 @@ from aiohttp import web
 import config
 import db
 import dispatcher
+import review
+import social
 import wizard
 
 log = logging.getLogger("bot")
@@ -57,6 +59,7 @@ async def cmd_start(m: Message, state: FSMContext):
         "👋 Я делаю YouTube Shorts из темы или твоего текста.\n\n"
         "/generate — создать видео (тема → описание → язык → стиль → голос → субтитры → длина)\n"
         "/script — видео по твоему готовому тексту\n"
+        "/connect — подключить YouTube и TikTok для публикации\n"
         "/status — активные задачи\n"
         "/history — последние 10 задач\n"
         "/cancel &lt;id&gt; — отменить задачу\n"
@@ -140,6 +143,7 @@ def make_dispatcher() -> Dispatcher:
     dp.message.outer_middleware(Whitelist())
     dp.callback_query.outer_middleware(Whitelist())
     dp.include_router(wizard.router)  # раньше router: его состояния (FSM) должны перехватывать текст
+    dp.include_router(review.router)
     dp.include_router(router)
     return dp
 
@@ -148,6 +152,7 @@ async def _set_commands(bot: Bot):
     await bot.set_my_commands([
         BotCommand(command="generate", description="Создать видео (пошагово, на кнопках)"),
         BotCommand(command="script", description="Видео по своему тексту"),
+        BotCommand(command="connect", description="Подключить YouTube / TikTok"),
         BotCommand(command="status", description="Статус задач"),
         BotCommand(command="history", description="Последние 10 задач"),
         BotCommand(command="cancel", description="Отменить задачу по id"),
@@ -173,6 +178,7 @@ def build_app() -> web.Application:
         return web.Response(text="ok")
 
     app.router.add_get("/health", health)
+    social.register_routes(app, bot)  # /oauth/youtube/callback и /oauth/tiktok/callback
     SimpleRequestHandler(dispatcher=dp, bot=bot, secret_token=config.WEBHOOK_SECRET or None).register(app, path="/webhook")
     setup_application(app, dp, bot=bot)
 
