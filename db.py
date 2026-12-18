@@ -170,6 +170,7 @@ async def finish_task(
     file_id: Optional[str] = None,
     title: Optional[str] = None,
     error: Optional[str] = None,
+    topic: Optional[str] = None,
 ) -> None:
     async with Session() as s, s.begin():
         await s.execute(
@@ -182,6 +183,7 @@ async def finish_task(
                 telegram_file_id=file_id,
                 title=title,
                 error_message=error[:20000] if error else None,
+                **({"topic": topic} if topic else {}),  # авто-тема: запоминаем, какую именно выбрал ИИ
             )
         )
 
@@ -304,3 +306,13 @@ async def set_account(user_id: int, platform: str, data: str) -> None:
 async def delete_account(user_id: int, platform: str) -> None:
     async with Session() as s, s.begin():
         await s.execute(text("DELETE FROM social_accounts WHERE user_id=:u AND platform=:p"), {"u": user_id, "p": platform})
+
+
+async def recent_topics(user_id: int, limit: int = 40) -> list[str]:
+    """Недавние темы пользователя — чтобы авто-выбор не повторялся."""
+    async with Session() as s:
+        rows = (await s.execute(
+            select(Task.topic).where(Task.telegram_user_id == user_id, Task.topic != "")
+            .order_by(Task.created_at.desc()).limit(limit)
+        )).scalars().all()
+    return list(dict.fromkeys(rows))

@@ -130,7 +130,8 @@ async def process_task(bot: Bot, task) -> None:
     except json.JSONDecodeError:
         options = {}
     job_file.write_text(
-        json.dumps({"topic": task.topic or "", "script_text": task.script_text, "options": options}, ensure_ascii=False),
+        json.dumps({"topic": task.topic or "", "script_text": task.script_text, "options": options,
+                    "recent_topics": await db.recent_topics(task.telegram_user_id)}, ensure_ascii=False),
         encoding="utf-8",
     )
 
@@ -253,7 +254,8 @@ async def _deliver(bot: Bot, task, live: LiveLog, res: dict) -> None:
         await _fail(bot, task, live, f"Видео {size // 1048576} МБ > 50 МБ, а R2 не настроен", "")
         return
 
-    await db.finish_task(task.id, DONE, video_url=url, file_id=file_id, title=res.get("title"))
+    await db.finish_task(task.id, DONE, video_url=url, file_id=file_id, title=res.get("title"),
+                         topic=None if task.topic else res.get("topic"))
     await db.bump_total_generated(task.telegram_user_id)
     await live.push("✅ Готово", pct=100, force=True)
 

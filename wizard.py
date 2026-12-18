@@ -55,9 +55,10 @@ STYLES = [  # ключ, подпись на кнопке, подсказка д�
 STYLE_BY_KEY = {k: (label, prompt) for k, label, prompt in STYLES}
 LENGTHS = (30, 60, 90)
 VOICE_LABEL = {"жен": "👩 женский", "муж": "👨 мужской"}
+VISUALS_LABEL = {"stock": "📹 стоковые видео", "ai": "🖼 ИИ-картинки с анимацией"}
 
-GEN_STEPS = ["topic", "desc", "saved", "lang", "style", "voice", "subs", "length", "confirm"]
-SCRIPT_STEPS = ["script", "saved", "lang", "style", "voice", "subs", "confirm"]
+GEN_STEPS = ["topic", "desc", "saved", "lang", "style", "voice", "subs", "length", "visuals", "confirm"]
+SCRIPT_STEPS = ["script", "saved", "lang", "style", "voice", "subs", "visuals", "confirm"]
 
 
 class Wiz(StatesGroup):
@@ -72,7 +73,7 @@ class Wiz(StatesGroup):
 OPT_KEYS = {
     "стиль": "style", "style": "style", "язык": "lang", "lang": "lang", "голос": "voice", "voice": "voice",
     "субтитры": "subs", "subs": "subs", "титры": "subs", "длина": "length", "length": "length",
-    "описание": "desc", "desc": "desc",
+    "описание": "desc", "desc": "desc", "видеоряд": "visuals", "visuals": "visuals",
 }
 VOICE_WORDS = {"муж", "мужской", "male", "m", "жен", "женский", "female", "f"}
 OFF_WORDS = {"нет", "no", "off", "0", "выкл", "false"}
@@ -116,6 +117,11 @@ def parse_args(raw: str) -> tuple[str, dict, str | None]:
                 opts["subs"] = True
             else:
                 return head, opts, "Субтитры: да или нет."
+        elif key == "visuals":
+            vv = {"сток": "stock", "stock": "stock", "ии": "ai", "ai": "ai", "картинки": "ai"}.get(v.lower())
+            if not vv:
+                return head, opts, "Видеоряд: сток или ии."
+            opts["visuals"] = vv
         elif key == "length":
             digits = re.sub(r"\D", "", v)
             if not digits or not 15 <= int(digits) <= 180:
@@ -136,6 +142,8 @@ def describe_opts(opts: dict) -> str:
         bits.append("субтитры " + ("да" if opts["subs"] else "нет"))
     if opts.get("length"):
         bits.append(f"~{opts['length']} сек")
+    if opts.get("visuals"):
+        bits.append(VISUALS_LABEL[opts["visuals"]])
     return ("\nПараметры: " + ", ".join(bits)) if bits else ""
 
 
@@ -151,8 +159,9 @@ async def create_and_dispatch(uid: int, chat_id: int, topic: str, script_text: s
     what = "свой сценарий" if script_text else html.escape(topic or "🤖 авто-тема")
     text = (f"✅ Задача <code>{str(task.id)[:8]}</code> создана.\nТема: <i>{what}</i>{describe_opts(opts)}\n"
             f"Впереди в очереди: {ahead}")
-    if not await dispatcher.trigger_worker():
-        text += "\n⚠️ Не удалось запустить рендер (GitHub). Задача сохранена — проверь GITHUB_TOKEN и GITHUB_REPO."
+    ok, why = await dispatcher.trigger_worker()
+    if not ok:
+        text += f"\n⚠️ Не удалось запустить рендер (GitHub): {why}\nЗадача сохранена в очереди — она запустится, как только снова нажмёшь /generate, или запусти воркер вручную во вкладке Actions → shorts-worker → Run workflow."
     return text
 
 
@@ -180,7 +189,8 @@ def mark(current, value, label: str) -> str:
 def saved_summary(s: dict) -> str:
     style = STYLE_BY_KEY.get(s.get("style_key", ""), ("без стиля",))[0] if s.get("style_key") else (s.get("style") or "без стиля")
     return (f"{LANG_LABEL.get(s.get('lang'), '—')} • {html.escape(str(style))} • {VOICE_LABEL.get(s.get('voice'), '—')} • "
-            f"субтитры {'да' if s.get('subs', True) else 'нет'} • {s.get('length', 60)} сек")
+            f"субтитры {'да' if s.get('subs', True) else 'нет'} • {s.get('length', 60)} сек • "
+            f"{VISUALS_LABEL.get(s.get('visuals', 'stock'))}")
 
 
 def summary(w: dict) -> str:
@@ -198,6 +208,7 @@ def summary(w: dict) -> str:
     lines.append(f"💬 Субтитры: {'включены' if w['subs'] else 'выключены'}")
     if w["mode"] != "script":
         lines.append(f"⏱ Длина: ~{w['length']} сек")
+    lines.append(f"🎞 Видеоряд: {VISUALS_LABEL.get(w.get('visuals') or 'stock')}")
     return "\n".join(lines)
 
 
@@ -242,6 +253,13 @@ def render(step: str, w: dict):
     if step == "length":
         return ("⏱ <b>Длина видео</b>\nПримерная: Gemini подгоняет объём текста под выбранное время.",
                 kb([[btn(mark(w["length"], n, f"{n} сек"), f"w:len:{n}") for n in LENGTHS], nav]), None)
+    if step == "visuals":
+        return ("🎞 <b>Видеоряд</b>\n📹 <b>Стоковые видео</b> (Pixabay): реальные кадры, без лимита.\n"
+                "🖼 <b>ИИ-картинки с анимацией камеры</b>: бесплатно, но лимит около 3–5 видео в день; "
+                "когда лимит кончится, остальные сцены автоматически возьмутся из стока.\n"
+                "<i>Бесплатного ИИ-видео на целый ролик пока нет.</i>",
+                kb([[btn(mark(w.get("visuals"), "stock", "📹 Стоковые видео"), "w:vis:stock")],
+                    [btn(mark(w.get("visuals"), "ai", "🖼 ИИ-картинки"), "w:vis:ai")], nav]), None)
     if step == "confirm":
         return (summary(w), kb([[btn("🚀 Запустить", "w:run")],
                                 [btn("✏️ Изменить", "w:edit"), btn("✖️ Отмена", "w:cancel")]]), None)
@@ -250,6 +268,7 @@ def render(step: str, w: dict):
         fields += [("🌍 Язык", "lang"), ("🎨 Стиль", "style"), ("🎙 Голос", "voice"), ("💬 Субтитры", "subs")]
         if w["mode"] != "script":
             fields.append(("⏱ Длина", "length"))
+        fields.append(("🎞 Видеоряд", "visuals"))
         rows = pairs([btn(label, f"w:go:{s}") for label, s in fields])
         return ("✏️ Что изменить?", kb(rows + [[btn("⬅️ Назад к сводке", "w:go:confirm")]]), None)
     raise ValueError(step)
@@ -291,7 +310,8 @@ async def advance(target, state: FSMContext, w: dict, cur: str) -> None:
 
 def new_wizard(mode: str, saved: dict) -> dict:
     return {"mode": mode, "step": "", "topic": "", "desc": "", "script_text": "", "lang": None, "style_key": None,
-            "style": "", "voice": None, "subs": None, "length": None, "editing": False, "saved": saved or None}
+            "style": "", "voice": None, "subs": None, "length": None, "visuals": None, "editing": False,
+            "saved": saved or None}
 
 
 async def get_w(state: FSMContext, reply) -> dict | None:
@@ -310,6 +330,7 @@ def options_of(w: dict) -> dict:
     if w["voice"]:
         opts["voice"] = w["voice"]
     opts["subs"] = bool(w["subs"])
+    opts["visuals"] = w.get("visuals") or "stock"
     if w["mode"] != "script":
         opts["length"] = w["length"] or 60
         if w.get("desc"):
@@ -433,7 +454,8 @@ async def on_wizard_button(cb: CallbackQuery, state: FSMContext):
         if value == "use":
             s = w["saved"] or {}
             w.update(lang=s.get("lang") or ("auto" if w["mode"] == "script" else "ru"), style_key=s.get("style_key"), style=s.get("style", ""),
-                     voice=s.get("voice") or "жен", subs=s.get("subs", True), length=s.get("length") or 60)
+                     voice=s.get("voice") or "жен", subs=s.get("subs", True), length=s.get("length") or 60,
+                     visuals=s.get("visuals") or "stock")
             await show(cb, state, w, "confirm")
         else:
             w["saved"] = None
@@ -458,6 +480,9 @@ async def on_wizard_button(cb: CallbackQuery, state: FSMContext):
     elif action == "len" and value.isdigit() and int(value) in LENGTHS:
         w["length"] = int(value)
         await advance(cb, state, w, "length")
+    elif action == "vis" and value in VISUALS_LABEL:
+        w["visuals"] = value
+        await advance(cb, state, w, "visuals")
     elif action == "edit":
         await show(cb, state, w, "edit")
     elif action == "go":
@@ -480,7 +505,7 @@ async def on_wizard_button(cb: CallbackQuery, state: FSMContext):
         )
         saved = {"lang": w["lang"] if w["lang"] != "auto" else None, "style_key": w.get("style_key"),
                  "style": w.get("style", ""), "voice": w["voice"], "subs": bool(w["subs"]),
-                 "length": w["length"] or 60}
+                 "length": w["length"] or 60, "visuals": w.get("visuals") or "stock"}
         await db.save_settings(cb.from_user.id, saved)
         await state.clear()
         await cb.message.edit_text(text)

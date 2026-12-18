@@ -29,6 +29,8 @@ import textwrap
 import time
 import traceback
 
+import ai_assets
+import llm
 from trends import as_prompt_block, fetch_trends
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -292,6 +294,51 @@ Return ONLY strict JSON: {{"title": "...", "description": "...", "hashtags": [".
             "tiktok_caption": (old.get("title") or topic) + " " + " ".join("#" + t for t in tags[:5] if t)}
 
 
+TOPIC_CATEGORIES = [
+    "space and astronomy", "ocean and sea creatures", "animals and their strange abilities", "ancient history",
+    "human body and biology", "psychology and human behavior", "technology and inventions", "physics in everyday life",
+    "mysteries and unsolved cases", "geography and strange places", "food and where it comes from", "money and economics",
+    "famous scientists and discoveries", "weather and natural disasters", "languages and words", "architecture and engineering",
+    "sleep, dreams and the brain", "plants and forests", "medicine and health myths", "sports records and physics of sport",
+    "war history turning points", "music and sound", "robots and AI", "transport, cars, trains and planes",
+    "culture and traditions around the world", "chemistry and materials", "dinosaurs and prehistoric life", "optical illusions and perception",
+]
+
+
+def _words(text: str) -> set:
+    return {w for w in re.findall(r"\w+", text.lower()) if len(w) > 3}
+
+
+def _too_similar(topic: str, recent: list) -> bool:
+    a = _words(topic)
+    for old in recent:
+        b = _words(old)
+        if a and b and len(a & b) / min(len(a), len(b)) >= 0.6:
+            return True
+    return topic.strip().lower() in {x.strip().lower() for x in recent}
+
+
+def pick_topic(brain_mod, recent: list) -> str:
+    """Авто-тема без повторов: случайная категория + список уже использованных тем + проверка на похожесть."""
+    import random
+
+    avoid = ""
+    for attempt in range(5):
+        cat = random.choice(TOPIC_CATEGORIES)
+        used = "; ".join((recent + ([avoid] if avoid else []))[:40]) or "none"
+        prompt = ("Give me 1 specific, viral and engaging topic for a short vertical video of about 45 seconds: an "
+                  "engaging 'Did you know?' fact or an intriguing news-style story.\n"
+                  f"Category for this one: {cat}.\n"
+                  f"Do NOT repeat or paraphrase any of these already used topics: {used}.\n"
+                  "Return ONLY the topic name in one line, under 12 words, no quotes.")
+        topic = brain_mod._generate(prompt).text.strip().strip('"\'«»').splitlines()[0].strip()
+        if topic and not _too_similar(topic, recent):
+            return topic
+        print(f"   ↩️ Тема «{topic}» похожа на уже использованную — выбираю другую (попытка {attempt + 1}/5)")
+        avoid = topic
+    return topic
+
+
 def _make_preview(video: str, out_jpg: str):
     try:
         subprocess.run(
@@ -345,6 +392,8 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
     from modules.brain import ContentBrain
     from modules.composer import Composer
 
+    llm.install(brain_mod)  # лимит Gemini кончился → запасные модели/сервисы (см. llm.py)
+
     opts = job.get("options") or {}
     topic = (job.get("topic") or "").strip()
     custom = (job.get("script_text") or "").strip()
@@ -377,7 +426,7 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
         ensure_prompt_patches()
         apply_length(brain_mod, opts.get("length"), lang)
         if not topic:
-            topic = await asyncio.to_thread(brain.get_trending_topic)
+            topic = await asyncio.to_thread(pick_topic, brain_mod, job.get("recent_topics") or [])
             stage("topic", f"Тема выбрана: {topic}", 8)
         prompt_topic = topic
         desc = (opts.get("desc") or "").strip()
@@ -397,6 +446,9 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
         if not script:
             raise RuntimeError("Gemini не вернул пригодный сценарий (проверь GEMINI_API_KEY и квоты)")
         stage("script", f"Сценарий готов ({len(script)} сцен)", 20)
+    prov = llm.LAST_PROVIDER["name"]
+    if prov and not prov.startswith("Gemini " + (os.getenv("GEMINI_MODEL") or "gemini-3.5-flash")):
+        stage("llm", f"Основной лимит Gemini исчерпан — сценарий написал запасной вариант: {prov}", 21)
     clean_scenes = [{k: s.get(k) for k in ("id", "text", "visual_1", "visual_2", "mood")} for s in script]
     if want_trends and trends is None and (edited or custom):  # для названия/описания/хештегов
         trends = await asyncio.to_thread(fetch_trends, topic, lang, yt_key)
@@ -408,10 +460,19 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
     stage("audio", "Озвучка готова", 40)
 
     # --- 3. ASSETS ---
-    assets_map = await asyncio.to_thread(AssetManager().get_videos, script)
+    manager = AssetManager()
+    visuals = (opts.get("visuals") or os.getenv("VIDEO_VISUALS") or "stock").lower()
+    if visuals == "ai" and ai_assets.available():
+        ai = ai_assets.AIImageAssets(manager, style_hint=style)
+        assets_map = await asyncio.to_thread(ai.get_videos, script)
+        stage("assets", f"ИИ-картинки готовы ({ai.generated} из {len(script)}), остальное — из стока", 60)
+    else:
+        if visuals == "ai":
+            print("⚠️ Ключи Cloudflare не заданы — беру стоковые видео")
+        assets_map = await asyncio.to_thread(manager.get_videos, script)
+        stage("assets", "Видео скачано", 60)
     if not any(assets_map):
         raise RuntimeError("Не найдено ни одного видео для сцен (проверь ключ видео-сервиса)")
-    stage("assets", "Видео скачано", 60)
 
     # --- 4. COMPOSER ---
     composer = Composer()
@@ -499,7 +560,8 @@ def main() -> int:
         emit("result", **res)
         return 0
     except Exception as e:
-        emit("error", message=f"{type(e).__name__}: {e}", traceback=traceback.format_exc())
+        msg = str(e) if isinstance(e, llm.LLMUnavailable) else f"{type(e).__name__}: {e}"
+        emit("error", message=msg, traceback=traceback.format_exc())
         return 1
 
 

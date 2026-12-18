@@ -282,5 +282,32 @@ def register_routes(app: web.Application, bot) -> None:
     async def tt_cb(request):
         return await callback(request, "tiktok")
 
+    # Страницы для консолей Google/TikTok (домашняя страница, политика конфиденциальности, условия)
+    async def home(_):
+        return web.Response(text=PAGE.format(
+            title="Shorts Bot", text="Личный инструмент для создания и публикации коротких видео на собственных каналах владельца."),
+            content_type="text/html")
+
+    async def privacy(_):
+        return web.Response(text=PAGE.format(
+            title="Политика конфиденциальности / Privacy Policy",
+            text="Сервис используется одним владельцем для публикации собственных видео. Доступ к аккаунтам YouTube и TikTok "
+                 "нужен только для загрузки видео, выбранных владельцем. Токены хранятся в зашифрованном виде и не передаются "
+                 "третьим лицам; владелец может отозвать доступ в любой момент в настройках Google/TikTok. "
+                 "This service is a personal tool used by a single owner to upload their own videos. Access tokens are "
+                 "stored encrypted, never shared with third parties and can be revoked at any time."),
+            content_type="text/html")
+
+    async def terms(_):
+        return web.Response(text=PAGE.format(
+            title="Условия использования / Terms of Service",
+            text="Личный инструмент владельца, без гарантий. Используя его, владелец сам отвечает за публикуемый контент и "
+                 "соблюдение правил YouTube и TikTok. Personal tool provided as is; the owner is responsible for the content "
+                 "they publish and for complying with YouTube and TikTok rules."),
+            content_type="text/html")
+
+    app.router.add_get("/", home)
+    app.router.add_get("/privacy", privacy)
+    app.router.add_get("/terms", terms)
     app.router.add_get("/oauth/youtube/callback", yt_cb)
     app.router.add_get("/oauth/tiktok/callback", tt_cb)
