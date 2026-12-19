@@ -28,6 +28,8 @@ class AIImageAssets:
         self.stock = stock_manager  # AssetManager — запасной вариант для сцен, где ИИ не справился
         self.style = style_hint
         self.steps = int(os.getenv("AI_IMAGE_STEPS", "4"))
+        self.W, self.H = {"vertical": (1080, 1920), "horizontal": (1920, 1080)}.get(
+            os.getenv("VIDEO_FORMAT", "vertical"), (1080, 1920))
         self.out_dir = os.path.join(os.getcwd(), "assets", "video_clips")
         os.makedirs(self.out_dir, exist_ok=True)
         self.exhausted = not available()
@@ -55,13 +57,13 @@ class AIImageAssets:
             print(f"      ⚠️ Cloudflare AI: {type(e).__name__}: {e}")
             return None
 
-    # ---- ffmpeg: картинка → клип с зумом ----
-    @staticmethod
-    def _kenburns(img: str, out: str, seconds: float, zoom_in: bool) -> bool:
+    # ---- ffmpeg: картинка → клип с зумом (универсально для 9:16 и 16:9) ----
+    def _kenburns(self, img: str, out: str, seconds: float, zoom_in: bool) -> bool:
         frames = max(int(seconds * 30), 30)
-        z = f"min(1+0.0010*on,1.3)" if zoom_in else f"max(1.3-0.0010*on,1.0)"
-        vf = (f"crop='min(iw,ih*9/16)':ih,scale=1620:2880:flags=lanczos,"
-              f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s=1080x1920:fps=30,format=yuv420p")
+        z = "min(1+0.0010*on,1.3)" if zoom_in else "max(1.3-0.0010*on,1.0)"
+        bw, bh = self.W * 3 // 2, self.H * 3 // 2  # холст с запасом на зум, затем zoompan обрезает до кадра
+        vf = (f"scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=lanczos,crop={bw}:{bh},"
+              f"zoompan=z='{z}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d={frames}:s={self.W}x{self.H}:fps=30,format=yuv420p")
         try:
             subprocess.run(["ffmpeg", "-y", "-i", img, "-vf", vf, "-frames:v", str(frames), "-c:v", "libx264",
                             "-preset", "veryfast", "-crf", "21", out], check=True, capture_output=True, timeout=300)
@@ -93,9 +95,14 @@ class AIImageAssets:
                 fallback_ids.append(sid)
             pairs.append(pair)
 
-        if fallback_ids:  # сцены без ИИ-картинки добираем из стока
+        if fallback_ids and self.stock is not None:  # сцены без ИИ-картинки добираем из стока
             print(f"   📹 Из стока берём сцены: {fallback_ids}")
-            stock_pairs = self.stock.get_videos([s for s in script_data if s["id"] in fallback_ids])
-            it = iter(stock_pairs)
-            pairs = [p if p is not None else next(it, None) for p in pairs]
+            try:
+                stock_pairs = self.stock.get_videos([s for s in script_data if s["id"] in fallback_ids])
+                it = iter(stock_pairs)
+                pairs = [p if p is not None else next(it, None) for p in pairs]
+            except Exception as e:
+                print(f"   ⚠️ Сток как запасной вариант не сработал: {e}")
+        elif fallback_ids:
+            print(f"   ⚠️ Нет ключа стокового сервиса — сцены {fallback_ids} останутся без видео")
         return pairs

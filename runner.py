@@ -169,12 +169,15 @@ def ensure_prompt_patches() -> None:
 
 
 def apply_length(brain_mod, seconds, lang: str) -> None:
-    """Задаёт Gemini число сцен и объём текста под желаемую длину (сцена ≈ 5.5 с озвучки)."""
+    """Задаёт Gemini число сцен и объём текста под желаемую длину.
+    Короткие ролики — сцена ≈5.5 с (быстрый монтаж); длинные (от 2 мин) — сцена ≈12 с,
+    иначе при 5 минутах получилось бы под полсотни сцен и Gemini мог бы обрезать JSON-ответ."""
     if not seconds:
         brain_mod.SCENES_TXT, brain_mod.LENGTH_NOTE = "8-9", ""
         return
-    sec = max(15, min(int(seconds), 180))
-    scenes = max(3, round(sec / 5.5))
+    sec = max(15, min(int(seconds), 330))
+    scene_len = 12.0 if sec >= 120 else 5.5
+    scenes = max(3, round(sec / scene_len))
     brain_mod.SCENES_TXT = f"{max(3, scenes - 1)}-{scenes + 1}"
     note = f" The voiceover must last about {sec} seconds when read aloud"
     if lang not in ("ja", "zh", "ko"):
@@ -339,6 +342,77 @@ def pick_topic(brain_mod, recent: list) -> str:
     return topic
 
 
+def _stock_order(provider: str) -> list:
+    pexels_key, pixabay_key = os.getenv("PEXELS_API_KEY_REAL", ""), os.getenv("PIXABAY_API_KEY", "")
+    order = {"pexels": ["pexels"], "pixabay": ["pixabay"]}.get(provider, ["pexels", "pixabay"])
+    return [n for n in order if (pexels_key if n == "pexels" else pixabay_key)]
+
+
+def configure_stock(name: str) -> None:
+    """Готовит AssetManager к запросам: настоящий ключ Pexels или подмена на Pixabay (см. pixabay_shim.py)."""
+    if name == "pexels":
+        os.environ["PEXELS_API_KEY"] = os.environ["PEXELS_API_KEY_REAL"]
+    else:
+        import pixabay_shim
+
+        pixabay_shim.install(os.environ["PIXABAY_API_KEY"])  # перехватывает запросы AssetManager к api.pexels.com
+        os.environ["PEXELS_API_KEY"] = "pixabay-shim"
+
+
+def fetch_stock(script: list, provider: str) -> tuple[list, str]:
+    """'auto' — пробуем Pexels (настоящий ключ), при ошибке/пустом результате переходим на Pixabay.
+    AssetManager читает PEXELS_API_KEY только в конструкторе, поэтому на каждую попытку — новый экземпляр."""
+    from modules.asset_manager import AssetManager
+
+    order = _stock_order(provider)
+    if not order:
+        raise RuntimeError("Нужен хотя бы один источник стоковых видео: PIXABAY_API_KEY или PEXELS_API_KEY_REAL")
+    last_err = None
+    for name in order:
+        try:
+            configure_stock(name)
+            pairs = AssetManager().get_videos(script)
+            if any(pairs):
+                return pairs, name
+            last_err = RuntimeError("пустой результат")
+        except Exception as e:
+            last_err = e
+        if len(order) > 1:
+            print(f"   ⚠️ Источник видео «{name}» не сработал ({last_err}) — пробую следующий")
+    raise RuntimeError(f"Не удалось получить видео ни из одного источника (последняя ошибка: {last_err})")
+
+
+FORMATS = {"vertical": (1080, 1920), "horizontal": (1920, 1080)}
+
+
+def ensure_composer_format(composer_mod) -> None:
+    """Composer.py в репозитории жёстко рендерит 1080×1920 (вертикаль). Для длинных 16:9-видео на лету
+    подменяем число в его коде на 1920×1080 и отключаем вставку вертикального аватара."""
+    fmt = os.getenv("VIDEO_FORMAT", "vertical")
+    if fmt == "vertical" or getattr(composer_mod, "_FORMAT_PATCHED", False):
+        return
+    w, h = FORMATS[fmt]
+
+    src = textwrap.dedent(inspect.getsource(composer_mod.Composer.process_scene))
+    if src.count("1080, 1920") != 6:
+        raise RuntimeError("Не удалось включить формат 16:9: composer.py изменился (process_scene)")
+    src = src.replace("1080, 1920", f"{w}, {h}")
+    ns: dict = {}
+    exec(compile(src, "<patched process_scene>", "exec"), composer_mod.__dict__, ns)
+    composer_mod.Composer.process_scene = ns["process_scene"]
+
+    src2 = textwrap.dedent(inspect.getsource(composer_mod.Composer.render_all_scenes))
+    old_cond = "os.path.exists(self.avatar_path)"
+    if old_cond not in src2:
+        raise RuntimeError("Не удалось включить формат 16:9: composer.py изменился (render_all_scenes)")
+    # аватар снят вертикально — в 16:9 его не вставляем, иначе обрежется почти целиком
+    src2 = src2.replace(old_cond, '(os.getenv("VIDEO_FORMAT", "vertical") == "vertical" and ' + old_cond + ")")
+    ns2: dict = {}
+    exec(compile(src2, "<patched render_all_scenes>", "exec"), composer_mod.__dict__, ns2)
+    composer_mod.Composer.render_all_scenes = ns2["render_all_scenes"]
+    composer_mod._FORMAT_PATCHED = True
+
+
 def _make_preview(video: str, out_jpg: str):
     try:
         subprocess.run(
@@ -362,17 +436,10 @@ def _preflight() -> None:
     for d in ("audio_clips", "video_clips", "temp", "final"):  # git не хранит пустые папки
         os.makedirs(os.path.join(ROOT, "assets", d), exist_ok=True)
 
-    provider = os.getenv("VIDEO_PROVIDER", "pixabay").lower()
-    need = ["GEMINI_API_KEY", "PIXABAY_API_KEY" if provider == "pixabay" else "PEXELS_API_KEY"]
-    for var in need:
-        if not os.getenv(var):
-            raise RuntimeError(f"Не задана переменная окружения {var}")
-    if provider == "pixabay":
-        # AssetManager падает без PEXELS_API_KEY — даём заглушку; реальные запросы перехватит шим
-        os.environ.setdefault("PEXELS_API_KEY", "pixabay-shim")
-        import pixabay_shim
-
-        pixabay_shim.install(os.environ["PIXABAY_API_KEY"])
+    if not os.getenv("GEMINI_API_KEY"):
+        raise RuntimeError("Не задана переменная окружения GEMINI_API_KEY")
+    if not (os.getenv("PIXABAY_API_KEY") or os.getenv("PEXELS_API_KEY_REAL")):
+        raise RuntimeError("Нужен хотя бы один источник стоковых видео: PIXABAY_API_KEY или PEXELS_API_KEY_REAL")
 
     for tool in ("ffmpeg", "ffprobe"):
         if shutil.which(tool) is None:
@@ -389,6 +456,7 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
     from modules import brain as brain_mod
     from modules.asset_manager import AssetManager
     from modules.audio import AudioEngine
+    from modules import composer as composer_mod
     from modules.brain import ContentBrain
     from modules.composer import Composer
 
@@ -404,6 +472,10 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
         raise RuntimeError(f"Язык «{lang}» не поддерживается. Доступно: {', '.join(LANG_NAMES)}")
     voice = pick_voice(lang, opts.get("voice"))
     subs_on = _truthy(opts.get("subs"), os.getenv("SUBTITLES", "1") != "0")
+    fmt = opts.get("format") or "vertical"
+    if fmt not in FORMATS:
+        fmt = "vertical"
+    os.environ["VIDEO_FORMAT"] = fmt
 
     # --- 1. BRAIN ---
     brain = ContentBrain()
@@ -460,21 +532,28 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
     stage("audio", "Озвучка готова", 40)
 
     # --- 3. ASSETS ---
-    manager = AssetManager()
     visuals = (opts.get("visuals") or os.getenv("VIDEO_VISUALS") or "stock").lower()
+    provider = (opts.get("provider") or os.getenv("VIDEO_PROVIDER") or "auto").lower()
     if visuals == "ai" and ai_assets.available():
-        ai = ai_assets.AIImageAssets(manager, style_hint=style)
+        order = _stock_order(provider)
+        stock_manager = None
+        if order:  # запасной источник на случай, если ИИ не справится с частью сцен
+            configure_stock(order[0])
+            stock_manager = AssetManager()
+        ai = ai_assets.AIImageAssets(stock_manager, style_hint=style)
         assets_map = await asyncio.to_thread(ai.get_videos, script)
         stage("assets", f"ИИ-картинки готовы ({ai.generated} из {len(script)}), остальное — из стока", 60)
     else:
         if visuals == "ai":
             print("⚠️ Ключи Cloudflare не заданы — беру стоковые видео")
-        assets_map = await asyncio.to_thread(manager.get_videos, script)
-        stage("assets", "Видео скачано", 60)
+        assets_map, used = await asyncio.to_thread(fetch_stock, script, provider)
+        label = {"pexels": "Pexels", "pixabay": "Pixabay"}.get(used, used)
+        stage("assets", f"Видео скачано ({label})", 60)
     if not any(assets_map):
         raise RuntimeError("Не найдено ни одного видео для сцен (проверь ключ видео-сервиса)")
 
     # --- 4. COMPOSER ---
+    ensure_composer_format(composer_mod)
     composer = Composer()
     PROGRESS.update(phase="montage", done=0, total=len(script))
     stage("montage", "Монтаж 0%", 61)
@@ -502,7 +581,9 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
             pairs = [(s, by_id[s["id"]]) for s in script if s["id"] in by_id]
             durations = [await asyncio.to_thread(_video_duration, p) for _, p in pairs]
             ass = os.path.join(out_dir, f"{task_id}.ass")
-            n = subtitles.build_ass([s for s, _ in pairs], durations, ass)
+            w, h = FORMATS[fmt]
+            size, margin_v = (54, 70) if fmt == "horizontal" else (78, 420)
+            n = subtitles.build_ass([s for s, _ in pairs], durations, ass, width=w, height=h, size=size, margin_v=margin_v)
             subbed = os.path.join(out_dir, f"{task_id}.sub.mp4")
             await asyncio.to_thread(subtitles.burn, final, ass, subbed)
             shutil.move(subbed, final)

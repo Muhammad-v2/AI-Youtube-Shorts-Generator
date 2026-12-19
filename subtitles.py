@@ -12,8 +12,8 @@ TRANSITION = 0.5  # trans_dur в Composer.concatenate_with_transitions
 
 ASS_HEADER = """[Script Info]
 ScriptType: v4.00+
-PlayResX: 1080
-PlayResY: 1920
+PlayResX: {width}
+PlayResY: {height}
 WrapStyle: 0
 ScaledBorderAndShadow: yes
 
@@ -55,7 +55,8 @@ def _escape(s: str) -> str:
 
 
 def build_ass(scenes: list[dict], video_durations: list[float], out_path: str,
-              font: str = "DejaVu Sans", size: int = 78, margin_v: int = 420) -> int:
+              font: str = "DejaVu Sans", size: int = 78, margin_v: int = 420,
+              width: int = 1080, height: int = 1920) -> int:
     """scenes[i] — словарь сцены (text, duration озвучки); video_durations[i] — длина файла сцены.
     Возвращает число реплик."""
     lines, start, count = [], 0.0, 0
@@ -71,7 +72,8 @@ def build_ass(scenes: list[dict], video_durations: list[float], out_path: str,
             count += 1
         start += vdur - TRANSITION  # следующая сцена наезжает на текущую на TRANSITION секунд
     with open(out_path, "w", encoding="utf-8") as f:
-        f.write(ASS_HEADER.format(font=font, size=size, margin_v=margin_v) + "\n".join(lines) + "\n")
+        f.write(ASS_HEADER.format(font=font, size=size, margin_v=margin_v, width=width, height=height)
+                + "\n".join(lines) + "\n")
     return count
 
 
