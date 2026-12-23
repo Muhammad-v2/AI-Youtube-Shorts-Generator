@@ -222,8 +222,9 @@ async def _deliver(bot: Bot, task, live: LiveLog, res: dict) -> None:
     if url:
         await live.push("☁️ Загружено в R2")
 
-    meta = {"title": res.get("title"), "description": res.get("description"), "hashtags": res.get("hashtags") or [],
-            "tiktok_caption": res.get("tiktok_caption"), "scenes": res.get("scenes") or []}
+    meta = {"title": res.get("title"), "title_b": res.get("title_b"), "description": res.get("description"),
+            "hashtags": res.get("hashtags") or [], "tiktok_caption": res.get("tiktok_caption"),
+            "scenes": res.get("scenes") or []}
     try:  # сначала сохраняем видео и данные для публикации — кнопки под видео заработают сразу
         await db.set_meta(task.id, meta)
         await db.save_blob(task.id, open(video, "rb").read())
@@ -245,7 +246,7 @@ async def _deliver(bot: Bot, task, live: LiveLog, res: dict) -> None:
             caption=caption,
             thumbnail=FSInputFile(preview) if preview and os.path.exists(preview) else None,
             supports_streaming=True,
-            reply_markup=reviewkit.review_markup(task.id),
+            reply_markup=reviewkit.review_markup(task.id, bool(meta.get("title_b"))),
         )
         file_id = msg.video.file_id if msg.video else None
     elif url:

@@ -272,10 +272,11 @@ Tone: {style or "engaging"}
 
 Rules:
 - "title": up to 70 characters, a curiosity hook, no clickbait punctuation spam.
+- "title_b": a SECOND, meaningfully different title option (different angle/hook), same length limit — for A/B testing.
 - "description": 2-3 engaging sentences plus a short call to action. No hashtags inside.
 - "hashtags": exactly 8 items WITHOUT '#'. Prefer the popular hashtags from the data above that truly fit this video, then relevant niche ones; mix broad and niche; always include "shorts".
 - "tiktok_caption": a hook under 120 characters followed by 4-5 hashtags WITH '#'.
-Return ONLY strict JSON: {{"title": "...", "description": "...", "hashtags": ["..."], "tiktok_caption": "..."}}"""
+Return ONLY strict JSON: {{"title": "...", "title_b": "...", "description": "...", "hashtags": ["..."], "tiktok_caption": "..."}}"""
     for _ in range(3):
         try:
             raw = brain_mod._generate(prompt).text.replace("```json", "").replace("```", "").strip()
@@ -287,14 +288,15 @@ Return ONLY strict JSON: {{"title": "...", "description": "...", "hashtags": [".
                     tags.append("shorts")
                 caption = str(data.get("tiktok_caption") or "").strip() or (
                     data["title"] + " " + " ".join("#" + t for t in tags[:5]))
-                return {"title": str(data["title"])[:100], "description": str(data.get("description", "")),
-                        "hashtags": tags, "tiktok_caption": caption}
+                title_b = str(data.get("title_b") or "")[:100]
+                return {"title": str(data["title"])[:100], "title_b": title_b or None,
+                        "description": str(data.get("description", "")), "hashtags": tags, "tiktok_caption": caption}
         except Exception as e:
             print(f"⚠️ Метаданные: повтор после ошибки ({type(e).__name__}: {e})")
     old = brain.generate_metadata(topic, script)  # запасной вариант из оригинального brain.py
     tags = [re.sub(r"[^\w]", "", str(t), flags=re.UNICODE) for t in (old.get("tags") or ["shorts"])][:8]
-    return {"title": old.get("title") or topic, "description": old.get("description", ""), "hashtags": tags,
-            "tiktok_caption": (old.get("title") or topic) + " " + " ".join("#" + t for t in tags[:5] if t)}
+    return {"title": old.get("title") or topic, "title_b": None, "description": old.get("description", ""),
+            "hashtags": tags, "tiktok_caption": (old.get("title") or topic) + " " + " ".join("#" + t for t in tags[:5] if t)}
 
 
 TOPIC_CATEGORIES = [
@@ -343,9 +345,11 @@ def pick_topic(brain_mod, recent: list) -> str:
 
 
 def _stock_order(provider: str) -> list:
-    pexels_key, pixabay_key = os.getenv("PEXELS_API_KEY_REAL", ""), os.getenv("PIXABAY_API_KEY", "")
-    order = {"pexels": ["pexels"], "pixabay": ["pixabay"]}.get(provider, ["pexels", "pixabay"])
-    return [n for n in order if (pexels_key if n == "pexels" else pixabay_key)]
+    have = {"pexels": bool(os.getenv("PEXELS_API_KEY_REAL")), "coverr": bool(os.getenv("COVERR_API_KEY")),
+            "pixabay": bool(os.getenv("PIXABAY_API_KEY"))}
+    order = {"pexels": ["pexels"], "coverr": ["coverr"], "pixabay": ["pixabay"]}.get(
+        provider, ["pexels", "coverr", "pixabay"])
+    return [n for n in order if have[n]]
 
 
 def configure_stock(name: str) -> None:
@@ -359,19 +363,28 @@ def configure_stock(name: str) -> None:
         os.environ["PEXELS_API_KEY"] = "pixabay-shim"
 
 
-def fetch_stock(script: list, provider: str) -> tuple[list, str]:
-    """'auto' — пробуем Pexels (настоящий ключ), при ошибке/пустом результате переходим на Pixabay.
-    AssetManager читает PEXELS_API_KEY только в конструкторе, поэтому на каждую попытку — новый экземпляр."""
+def make_stock_manager(name: str):
+    """Один объект с методом get_videos(script) для любого из трёх источников."""
+    if name == "coverr":
+        import coverr_assets
+
+        return coverr_assets.CoverrAssets()
     from modules.asset_manager import AssetManager
 
+    configure_stock(name)  # настоящий ключ Pexels или подмена на Pixabay — AssetManager читает его в __init__
+    return AssetManager()
+
+
+def fetch_stock(script: list, provider: str) -> tuple[list, str]:
+    """'auto' — пробуем по очереди Pexels → Coverr → Pixabay, при ошибке/пустом результате — следующий."""
     order = _stock_order(provider)
     if not order:
-        raise RuntimeError("Нужен хотя бы один источник стоковых видео: PIXABAY_API_KEY или PEXELS_API_KEY_REAL")
+        raise RuntimeError(
+            "Нужен хотя бы один источник стоковых видео: PIXABAY_API_KEY, PEXELS_API_KEY_REAL или COVERR_API_KEY")
     last_err = None
     for name in order:
         try:
-            configure_stock(name)
-            pairs = AssetManager().get_videos(script)
+            pairs = make_stock_manager(name).get_videos(script)
             if any(pairs):
                 return pairs, name
             last_err = RuntimeError("пустой результат")
@@ -472,6 +485,7 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
         raise RuntimeError(f"Язык «{lang}» не поддерживается. Доступно: {', '.join(LANG_NAMES)}")
     voice = pick_voice(lang, opts.get("voice"))
     subs_on = _truthy(opts.get("subs"), os.getenv("SUBTITLES", "1") != "0")
+    style_key = opts.get("style_key") or ""
     fmt = opts.get("format") or "vertical"
     if fmt not in FORMATS:
         fmt = "vertical"
@@ -508,6 +522,9 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
         if style:  # стиль автора добавляем к теме — brain подставляет её в промпт Gemini
             prompt_topic += (f"\n\nAUTHOR'S STYLE REQUIREMENTS (follow strictly for tone, wording AND the "
                              f"visual search terms): {style}")
+        prompt_topic += ("\n\nHOOK REQUIREMENT: the very first scene (first 2 seconds of narration) must be a "
+                         "strong hook that stops scrolling — a surprising fact, a bold claim or a direct question. "
+                         "Never start with a generic intro like 'Did you know' or restating the topic plainly.")
         if want_trends:  # что делают самые просматриваемые ролики по теме
             trends = await asyncio.to_thread(fetch_trends, topic, lang, yt_key)
             if trends:
@@ -536,10 +553,8 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
     provider = (opts.get("provider") or os.getenv("VIDEO_PROVIDER") or "auto").lower()
     if visuals == "ai" and ai_assets.available():
         order = _stock_order(provider)
-        stock_manager = None
-        if order:  # запасной источник на случай, если ИИ не справится с частью сцен
-            configure_stock(order[0])
-            stock_manager = AssetManager()
+        # запасной источник на случай, если ИИ не справится с частью сцен
+        stock_manager = make_stock_manager(order[0]) if order else None
         ai = ai_assets.AIImageAssets(stock_manager, style_hint=style)
         assets_map = await asyncio.to_thread(ai.get_videos, script)
         stage("assets", f"ИИ-картинки готовы ({ai.generated} из {len(script)}), остальное — из стока", 60)
@@ -593,6 +608,16 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
             print(f"⚠️ Субтитры пропущены: {type(e).__name__}: {e}")
             stage("subs", "Субтитры не удалось добавить — отправляю без них", 93)
 
+    if _truthy(opts.get("music"), os.getenv("BACKGROUND_MUSIC", "1") != "0"):
+        import music
+
+        if music.available():
+            with_music = final + ".music.mp4"
+            if await asyncio.to_thread(music.add_background, final, with_music, style_key, out_dir):
+                os.remove(final)
+                final = with_music
+                stage("music", "Фоновая музыка добавлена", 94)
+
     if await asyncio.to_thread(shrink_to_limit, final):
         stage("shrink", "Видео пережато под лимит Telegram (50 МБ)", 95)
 
@@ -601,7 +626,13 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
 
     video_path = os.path.join(out_dir, f"{task_id}.mp4")
     shutil.move(final, video_path)
-    preview = _make_preview(video_path, os.path.join(out_dir, f"{task_id}.jpg"))
+    import thumbnail
+
+    total_dur = await asyncio.to_thread(_video_duration, video_path)
+    preview = await asyncio.to_thread(
+        thumbnail.pick_best, video_path, total_dur, os.path.join(out_dir, f"{task_id}.jpg"))
+    if not preview:  # thumbnail.pick_best не справился — старый надёжный способ (кадр на 1-й секунде)
+        preview = _make_preview(video_path, os.path.join(out_dir, f"{task_id}.jpg"))
 
     try:  # очистка временных файлов — как в оригинальном main.py
         from main import clean_cache
@@ -616,6 +647,7 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
         "preview_path": preview,
         "topic": topic,
         "title": meta["title"],
+        "title_b": meta.get("title_b"),
         "description": meta["description"],
         "hashtags": meta["hashtags"],
         "tiktok_caption": meta["tiktok_caption"],

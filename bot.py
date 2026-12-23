@@ -18,6 +18,7 @@ from aiohttp import web
 import config
 import db
 import dispatcher
+import ideas
 import review
 import social
 import wizard
@@ -59,6 +60,7 @@ async def cmd_start(m: Message, state: FSMContext):
         "👋 Я делаю YouTube Shorts из темы или твоего текста.\n\n"
         "/generate — создать видео (тема → описание → язык → стиль → голос → субтитры → длина)\n"
         "/script — видео по твоему готовому тексту\n"
+        "/ideas — 10 готовых идей по трендам, с кнопкой «Создать»\n"
         "/connect — подключить YouTube и TikTok для публикации\n"
         "/status — активные задачи\n"
         "/history — последние 10 задач\n"
@@ -144,6 +146,7 @@ def make_dispatcher() -> Dispatcher:
     dp.callback_query.outer_middleware(Whitelist())
     dp.include_router(wizard.router)  # раньше router: его состояния (FSM) должны перехватывать текст
     dp.include_router(review.router)
+    dp.include_router(ideas.router)
     dp.include_router(router)
     return dp
 
@@ -152,6 +155,7 @@ async def _set_commands(bot: Bot):
     await bot.set_my_commands([
         BotCommand(command="generate", description="Создать видео (пошагово, на кнопках)"),
         BotCommand(command="script", description="Видео по своему тексту"),
+        BotCommand(command="ideas", description="Идеи для видео по трендам"),
         BotCommand(command="connect", description="Подключить YouTube / TikTok"),
         BotCommand(command="status", description="Статус задач"),
         BotCommand(command="history", description="Последние 10 задач"),

@@ -17,6 +17,7 @@ services:
       - { key: GITHUB_TOKEN, sync: false }
       - { key: GITHUB_REPO, sync: false }              # твойлогин/AI-Youtube-Shorts-Generator
       - { key: GITHUB_REF_NAME, value: "Main" }
+      - { key: YOUTUBE_API_KEY, sync: false }  # для /ideas
       - { key: WEBHOOK_SECRET, generateValue: true }   # RENDER_EXTERNAL_URL Render подставляет сам
       - { key: APP_PASSWORD, generateValue: true }     # нужны только если запускать webapp.py
       - { key: FLASK_SECRET_KEY, generateValue: true }

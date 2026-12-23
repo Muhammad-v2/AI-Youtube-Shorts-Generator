@@ -21,11 +21,12 @@ def caption(meta: dict) -> str:
     return text[:1024]
 
 
-def review_markup(task_id) -> InlineKeyboardMarkup:
+def review_markup(task_id, has_title_b: bool = False) -> InlineKeyboardMarkup:
     i = str(task_id)[:8]
     b = InlineKeyboardButton
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [b(text="▶️ YouTube", callback_data=f"pub:yt:{i}"), b(text="▶️ TikTok", callback_data=f"pub:tt:{i}")],
-        [b(text="🚀 В оба", callback_data=f"pub:all:{i}")],
-        [b(text="✏️ Править", callback_data=f"ed:menu:{i}"), b(text="🔁 Ещё раз", callback_data=f"rr:{i}")],
-    ])
+    rows = [[b(text="▶️ YouTube", callback_data=f"pub:yt:{i}"), b(text="▶️ TikTok", callback_data=f"pub:tt:{i}")],
+            [b(text="🚀 В оба", callback_data=f"pub:all:{i}")]]
+    if has_title_b:
+        rows.append([b(text="🅰️/🅱️ Другой заголовок", callback_data=f"tb:{i}")])
+    rows.append([b(text="✏️ Править", callback_data=f"ed:menu:{i}"), b(text="🔁 Ещё раз", callback_data=f"rr:{i}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)

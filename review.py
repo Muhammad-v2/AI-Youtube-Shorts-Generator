@@ -50,10 +50,30 @@ async def _task(user_id: int, i: str):
 async def send_review(msg: Message, task) -> None:
     """Присылает видео (по file_id) с актуальной подписью и кнопками проверки."""
     meta = await db.get_meta(task.id)
+    markup = review_markup(task.id, bool(meta.get("title_b")))
     if task.telegram_file_id:
-        await msg.answer_video(task.telegram_file_id, caption=caption(meta), reply_markup=review_markup(task.id))
+        await msg.answer_video(task.telegram_file_id, caption=caption(meta), reply_markup=markup)
     else:
-        await msg.answer(caption(meta), reply_markup=review_markup(task.id))
+        await msg.answer(caption(meta), reply_markup=markup)
+
+
+@router.callback_query(F.data.startswith("tb:"))
+async def on_toggle_title(cb: CallbackQuery):
+    task = await _task(cb.from_user.id, cb.data[3:])
+    if task is None:
+        await cb.answer("Задача не найдена", show_alert=True)
+        return
+    meta = await db.get_meta(task.id)
+    if not meta.get("title_b"):
+        await cb.answer("Второго варианта нет", show_alert=True)
+        return
+    meta["title"], meta["title_b"] = meta["title_b"], meta["title"]
+    await db.set_meta(task.id, meta)
+    try:
+        await cb.message.edit_caption(caption=caption(meta), reply_markup=review_markup(task.id, True))
+    except Exception:
+        pass
+    await cb.answer(f"Заголовок: {meta['title'][:60]}")
 
 
 # ------------------------------------------------------------------ /connect

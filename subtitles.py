@@ -19,7 +19,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font},{size},&H00FFFFFF,&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,{margin_v},1
+Style: Default,{font},{size},&H00FFFFFF,&H0000D7FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,7,2,2,70,70,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -54,11 +54,22 @@ def _escape(s: str) -> str:
     return s.replace("\\", "").replace("{", "(").replace("}", ")")
 
 
+def _karaoke_text(phrase: str, duration: float) -> str:
+    """Слова через \\k<сантисекунды> — libass подсвечивает слово вторым цветом (SecondaryColour) по ходу речи."""
+    words = phrase.split() or [phrase]
+    total_chars = sum(len(w) for w in words) or 1
+    out = []
+    for w in words:
+        cs = max(round(duration * 100 * len(w) / total_chars), 1)  # centiseconds, ASS karaoke unit
+        out.append(f"{{\\k{cs}}}{_escape(w)} ")
+    return "".join(out).rstrip()
+
+
 def build_ass(scenes: list[dict], video_durations: list[float], out_path: str,
               font: str = "DejaVu Sans", size: int = 78, margin_v: int = 420,
-              width: int = 1080, height: int = 1920) -> int:
+              width: int = 1080, height: int = 1920, karaoke: bool = True) -> int:
     """scenes[i] — словарь сцены (text, duration озвучки); video_durations[i] — длина файла сцены.
-    Возвращает число реплик."""
+    karaoke=True — текущее слово подсвечивается по ходу речи (эффект а-ля TikTok). Возвращает число реплик."""
     lines, start, count = [], 0.0, 0
     for scene, vdur in zip(scenes, video_durations):
         speech = float(scene.get("duration") or vdur)
@@ -67,7 +78,8 @@ def build_ass(scenes: list[dict], video_durations: list[float], out_path: str,
         t = start
         for p in parts:
             d = speech * len(p) / total_chars
-            lines.append(f"Dialogue: 0,{_ts(t)},{_ts(t + d)},Default,,0,0,0,,{_escape(p)}")
+            text = _karaoke_text(p, d) if karaoke else _escape(p)
+            lines.append(f"Dialogue: 0,{_ts(t)},{_ts(t + d)},Default,,0,0,0,,{text}")
             t += d
             count += 1
         start += vdur - TRANSITION  # следующая сцена наезжает на текущую на TRANSITION секунд

@@ -144,22 +144,37 @@ async def exchange_code(platform: str, user_id: int, code: str) -> str:
     return acc["name"]
 
 
+REFRESH_FAIL_HINTS = ("expired", "revoked", "invalid_grant")
+
+
 async def access_token(user_id: int, platform: str) -> str:
     """Действующий access_token (обновляет по refresh_token, если истёк)."""
+    name = "YouTube" if platform == "youtube" else "TikTok"
     acc = await account(user_id, platform)
     if not acc:
-        raise PublishError(f"{'YouTube' if platform == 'youtube' else 'TikTok'} не подключён. Нажми /connect")
+        raise PublishError(f"{name} не подключён. Нажми /connect")
     if acc["expires_at"] - time.time() > 60:
         return acc["access_token"]
-    async with aiohttp.ClientSession(timeout=TIMEOUT) as s:
-        if platform == "youtube":
-            tok = await _post_form(s, GOOGLE_TOKEN, {
-                "client_id": config.GOOGLE_CLIENT_ID, "client_secret": config.GOOGLE_CLIENT_SECRET,
-                "refresh_token": acc["refresh_token"], "grant_type": "refresh_token"})
-        else:
-            tok = await _post_form(s, f"{TT_API}/oauth/token/", {
-                "client_key": config.TIKTOK_CLIENT_KEY, "client_secret": config.TIKTOK_CLIENT_SECRET,
-                "grant_type": "refresh_token", "refresh_token": acc["refresh_token"]})
+    try:
+        async with aiohttp.ClientSession(timeout=TIMEOUT) as s:
+            if platform == "youtube":
+                tok = await _post_form(s, GOOGLE_TOKEN, {
+                    "client_id": config.GOOGLE_CLIENT_ID, "client_secret": config.GOOGLE_CLIENT_SECRET,
+                    "refresh_token": acc["refresh_token"], "grant_type": "refresh_token"})
+            else:
+                tok = await _post_form(s, f"{TT_API}/oauth/token/", {
+                    "client_key": config.TIKTOK_CLIENT_KEY, "client_secret": config.TIKTOK_CLIENT_SECRET,
+                    "grant_type": "refresh_token", "refresh_token": acc["refresh_token"]})
+    except Exception as e:
+        if any(h in str(e).lower() for h in REFRESH_FAIL_HINTS):
+            # просроченный/отозванный refresh_token чинить нечем — только переподключением; битую запись удаляем,
+            # иначе /connect будет молча показывать "подключено" для аккаунта, который на самом деле не работает
+            await db.delete_account(user_id, platform)
+            raise PublishError(
+                f"{name}: доступ стал недействителен (часто бывает, пока приложение в Google ещё не "
+                f"опубликовано — тогда он живёт 7 дней). Нажми /connect и подключи {name} заново."
+            ) from e
+        raise PublishError(f"{name}: не удалось обновить доступ ({e})") from e
     acc.update(access_token=tok["access_token"], expires_at=time.time() + int(tok.get("expires_in", 3600)))
     if tok.get("refresh_token"):
         acc["refresh_token"] = tok["refresh_token"]

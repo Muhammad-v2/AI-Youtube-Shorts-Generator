@@ -57,11 +57,11 @@ LENGTHS = (30, 60, 90)
 LENGTHS_LONG = (180, 240, 300)  # 3 / 4 / 5 минут
 VOICE_LABEL = {"жен": "👩 женский", "муж": "👨 мужской"}
 VISUALS_LABEL = {"stock": "📹 стоковые видео", "ai": "🖼 ИИ-картинки с анимацией"}
-PROVIDER_LABEL = {"auto": "🔀 авто (Pexels → Pixabay)", "pexels": "Pexels", "pixabay": "Pixabay"}
+PROVIDER_LABEL = {"auto": "🔀 авто (перебирает все)", "pexels": "Pexels", "coverr": "Coverr", "pixabay": "Pixabay"}
 FORMAT_LABEL = {"vertical": "📱 Shorts (вертикально)", "horizontal": "🎬 Длинное видео (16:9)"}
 
-GEN_STEPS = ["topic", "desc", "saved", "format", "lang", "style", "voice", "subs", "length", "visuals", "provider", "confirm"]
-SCRIPT_STEPS = ["script", "saved", "format", "lang", "style", "voice", "subs", "visuals", "provider", "confirm"]
+GEN_STEPS = ["topic", "desc", "saved", "format", "lang", "style", "voice", "subs", "music", "length", "visuals", "provider", "confirm"]
+SCRIPT_STEPS = ["script", "saved", "format", "lang", "style", "voice", "subs", "music", "visuals", "provider", "confirm"]
 
 
 class Wiz(StatesGroup):
@@ -78,6 +78,7 @@ OPT_KEYS = {
     "субтитры": "subs", "subs": "subs", "титры": "subs", "длина": "length", "length": "length",
     "описание": "desc", "desc": "desc", "видеоряд": "visuals", "visuals": "visuals",
     "источник": "provider", "provider": "provider", "формат": "format", "format": "format",
+    "музыка": "music", "music": "music",
 }
 VOICE_WORDS = {"муж", "мужской", "male", "m", "жен", "женский", "female", "f"}
 OFF_WORDS = {"нет", "no", "off", "0", "выкл", "false"}
@@ -121,6 +122,13 @@ def parse_args(raw: str) -> tuple[str, dict, str | None]:
                 opts["subs"] = True
             else:
                 return head, opts, "Субтитры: да или нет."
+        elif key == "music":
+            if v.lower() in OFF_WORDS:
+                opts["music"] = False
+            elif v.lower() in ON_WORDS:
+                opts["music"] = True
+            else:
+                return head, opts, "Музыка: да или нет."
         elif key == "visuals":
             vv = {"сток": "stock", "stock": "stock", "ии": "ai", "ai": "ai", "картинки": "ai"}.get(v.lower())
             if not vv:
@@ -133,9 +141,9 @@ def parse_args(raw: str) -> tuple[str, dict, str | None]:
                 return head, opts, "Формат: shorts (вертикаль) или длинное (16:9)."
             opts["format"] = ff
         elif key == "provider":
-            pp = {"авто": "auto", "auto": "auto", "pexels": "pexels", "pixabay": "pixabay"}.get(v.lower())
+            pp = {"авто": "auto", "auto": "auto", "pexels": "pexels", "coverr": "coverr", "pixabay": "pixabay"}.get(v.lower())
             if not pp:
-                return head, opts, "Источник: авто, pexels или pixabay."
+                return head, opts, "Источник: авто, pexels, coverr или pixabay."
             opts["provider"] = pp
         elif key == "length":
             digits = re.sub(r"\D", "", v)
@@ -155,6 +163,8 @@ def describe_opts(opts: dict) -> str:
         bits.append(f"стиль «{html.escape(opts['style'][:60])}»")
     if "subs" in opts:
         bits.append("субтитры " + ("да" if opts["subs"] else "нет"))
+    if "music" in opts:
+        bits.append("музыка " + ("да" if opts["music"] else "нет"))
     if opts.get("format"):
         bits.append(FORMAT_LABEL.get(opts["format"], opts["format"]))
     if opts.get("length"):
@@ -209,7 +219,8 @@ def saved_summary(s: dict) -> str:
     style = STYLE_BY_KEY.get(s.get("style_key", ""), ("без стиля",))[0] if s.get("style_key") else (s.get("style") or "без стиля")
     return (f"{FORMAT_LABEL.get(s.get('format', 'vertical'))} • {LANG_LABEL.get(s.get('lang'), '—')} • {html.escape(str(style))} • "
             f"{VOICE_LABEL.get(s.get('voice'), '—')} • субтитры {'да' if s.get('subs', True) else 'нет'} • "
-            f"{s.get('length', 60)} сек • {VISUALS_LABEL.get(s.get('visuals', 'stock'))} • {PROVIDER_LABEL.get(s.get('provider', 'auto'))}")
+            f"{s.get('length', 60)} сек • {'🎵' if s.get('music', True) else '🔇'} • "
+            f"{VISUALS_LABEL.get(s.get('visuals', 'stock'))} • {PROVIDER_LABEL.get(s.get('provider', 'auto'))}")
 
 
 def summary(w: dict) -> str:
@@ -225,6 +236,7 @@ def summary(w: dict) -> str:
     lines.append(f"🎨 Стиль: {STYLE_BY_KEY[w['style_key']][0] if w.get('style_key') in STYLE_BY_KEY else (html.escape(w['style'][:80]) if w.get('style') else 'без стиля')}")
     lines.append(f"🎙 Голос: {VOICE_LABEL.get(w['voice'], '—')}")
     lines.append(f"💬 Субтитры: {'включены' if w['subs'] else 'выключены'}")
+    lines.append(f"🎵 Музыка: {'да' if w.get('music', True) else 'нет'}")
     lines.append(f"🖥 Формат: {FORMAT_LABEL.get(w.get('format') or 'vertical')}")
     if w["mode"] != "script":
         lines.append(f"⏱ Длина: ~{w['length']} сек")
@@ -278,6 +290,10 @@ def render(step: str, w: dict):
         return ("💬 <b>Субтитры</b>",
                 kb([[btn(mark(w["subs"], True, "💬 Включить"), "w:subs:1"),
                      btn(mark(w["subs"], False, "🚫 Выключить"), "w:subs:0")], nav]), None)
+    if step == "music":
+        return ("🎵 <b>Фоновая музыка</b>\nБесплатный трек (Coverr) тише голоса, под настроение выбранного стиля.",
+                kb([[btn(mark(w.get("music", True), True, "🎵 Включить"), "w:music:1"),
+                     btn(mark(w.get("music", True), False, "🔇 Выключить"), "w:music:0")], nav]), None)
     if step == "length":
         opts_len = LENGTHS_LONG if w.get("format") == "horizontal" else LENGTHS
 
@@ -295,18 +311,21 @@ def render(step: str, w: dict):
                 kb([[btn(mark(w.get("visuals"), "stock", "📹 Стоковые видео"), "w:vis:stock")],
                     [btn(mark(w.get("visuals"), "ai", "🖼 ИИ-картинки"), "w:vis:ai")], nav]), None)
     if step == "provider":
-        return ("🔌 <b>Источник видео</b>\n«Авто» пробует Pexels и, если не получилось, переходит на Pixabay. "
-                "Это же касается ИИ-картинок: так подбираются запасные сцены, если ИИ не справился.",
+        return ("🔌 <b>Источник видео</b>\n«Авто» пробует все источники по очереди (Pexels → Coverr → Pixabay), "
+                "пока не найдёт подходящее видео. Это же касается ИИ-картинок: так подбираются запасные сцены, "
+                "если ИИ не справился.",
                 kb([[btn(mark(w.get("provider", "auto"), "auto", PROVIDER_LABEL["auto"]), "w:prov:auto")],
                     [btn(mark(w.get("provider", "auto"), "pexels", "Pexels"), "w:prov:pexels"),
-                     btn(mark(w.get("provider", "auto"), "pixabay", "Pixabay"), "w:prov:pixabay")], nav]), None)
+                     btn(mark(w.get("provider", "auto"), "coverr", "Coverr"), "w:prov:coverr")],
+                    [btn(mark(w.get("provider", "auto"), "pixabay", "Pixabay"), "w:prov:pixabay")], nav]), None)
     if step == "confirm":
         return (summary(w), kb([[btn("🚀 Запустить", "w:run")],
                                 [btn("✏️ Изменить", "w:edit"), btn("✖️ Отмена", "w:cancel")]]), None)
     if step == "edit":
         fields = ([("📝 Сценарий", "script")] if w["mode"] == "script" else [("🎯 Тема", "topic"), ("📝 Описание", "desc")])
         fields.append(("🖥 Формат", "format"))
-        fields += [("🌍 Язык", "lang"), ("🎨 Стиль", "style"), ("🎙 Голос", "voice"), ("💬 Субтитры", "subs")]
+        fields += [("🌍 Язык", "lang"), ("🎨 Стиль", "style"), ("🎙 Голос", "voice"),
+                   ("💬 Субтитры", "subs"), ("🎵 Музыка", "music")]
         if w["mode"] != "script":
             fields.append(("⏱ Длина", "length"))
         fields.append(("🎞 Видеоряд", "visuals"))
@@ -352,7 +371,7 @@ async def advance(target, state: FSMContext, w: dict, cur: str) -> None:
 
 def new_wizard(mode: str, saved: dict) -> dict:
     return {"mode": mode, "step": "", "topic": "", "desc": "", "script_text": "", "lang": None, "style_key": None,
-            "style": "", "voice": None, "subs": None, "length": None, "visuals": None, "provider": "auto",
+            "style": "", "voice": None, "subs": None, "music": True, "length": None, "visuals": None, "provider": "auto",
             "format": "vertical", "editing": False,
             "saved": saved or None}
 
@@ -373,6 +392,8 @@ def options_of(w: dict) -> dict:
     if w["voice"]:
         opts["voice"] = w["voice"]
     opts["subs"] = bool(w["subs"])
+    opts["music"] = bool(w.get("music", True))
+    opts["style_key"] = w.get("style_key")
     opts["visuals"] = w.get("visuals") or "stock"
     opts["provider"] = w.get("provider") or "auto"
     opts["format"] = w.get("format") or "vertical"
@@ -523,6 +544,9 @@ async def on_wizard_button(cb: CallbackQuery, state: FSMContext):
     elif action == "subs":
         w["subs"] = value == "1"
         await advance(cb, state, w, "subs")
+    elif action == "music":
+        w["music"] = value == "1"
+        await advance(cb, state, w, "music")
     elif action == "len" and value.isdigit() and int(value) in (*LENGTHS, *LENGTHS_LONG):
         w["length"] = int(value)
         await advance(cb, state, w, "length")
@@ -559,8 +583,9 @@ async def on_wizard_button(cb: CallbackQuery, state: FSMContext):
         )
         saved = {"lang": w["lang"] if w["lang"] != "auto" else None, "style_key": w.get("style_key"),
                  "style": w.get("style", ""), "voice": w["voice"], "subs": bool(w["subs"]),
-                 "length": w["length"] or 60, "visuals": w.get("visuals") or "stock",
-                 "provider": w.get("provider") or "auto", "format": w.get("format") or "vertical"}
+                 "music": bool(w.get("music", True)), "length": w["length"] or 60,
+                 "visuals": w.get("visuals") or "stock", "provider": w.get("provider") or "auto",
+                 "format": w.get("format") or "vertical"}
         await db.save_settings(cb.from_user.id, saved)
         await state.clear()
         await cb.message.edit_text(text)
