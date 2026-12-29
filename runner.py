@@ -626,11 +626,15 @@ async def run(job: dict, task_id: str, out_dir: str) -> dict:
 
     video_path = os.path.join(out_dir, f"{task_id}.mp4")
     shutil.move(final, video_path)
-    import thumbnail
+    preview = None
+    try:  # превью — мелочь, из-за него готовое видео пропадать не должно
+        import thumbnail
 
-    total_dur = await asyncio.to_thread(_video_duration, video_path)
-    preview = await asyncio.to_thread(
-        thumbnail.pick_best, video_path, total_dur, os.path.join(out_dir, f"{task_id}.jpg"))
+        total_dur = await asyncio.to_thread(_video_duration, video_path)
+        preview = await asyncio.to_thread(
+            thumbnail.pick_best, video_path, total_dur, os.path.join(out_dir, f"{task_id}.jpg"))
+    except Exception as e:
+        print(f"⚠️ Умное превью пропущено: {type(e).__name__}: {e}")
     if not preview:  # thumbnail.pick_best не справился — старый надёжный способ (кадр на 1-й секунде)
         preview = _make_preview(video_path, os.path.join(out_dir, f"{task_id}.jpg"))
 
